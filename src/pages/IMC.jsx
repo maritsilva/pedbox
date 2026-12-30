@@ -1,13 +1,39 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Trash2, Star, TrendingUp, RotateCcw, Info, Activity, AlertTriangle, ShieldCheck } from 'lucide-react';
-import { CartesianGrid, Line, ReferenceLine, ResponsiveContainer, Scatter, ComposedChart, Tooltip, XAxis, YAxis } from 'recharts';
+import {
+  Plus,
+  Trash2,
+  Star,
+  TrendingUp,
+  RotateCcw,
+  Info,
+  Activity,
+  ShieldCheck,
+  Scale,
+  Ruler,
+  Sparkles,
+} from 'lucide-react';
+import {
+  CartesianGrid,
+  Line,
+  ReferenceLine,
+  ResponsiveContainer,
+  Scatter,
+  ComposedChart,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import PageHeader from '@/components/PageHeader';
 import { usePageFavorites } from '@/hooks/usePageFavorites.jsx';
-import { request } from '@/api/services';
-import { GROWTH_REFERENCES, GROWTH_FORMATS, BONE_AGE_METHODS, referenceLabel, specialistAllowed } from '@/lib/growthOptions';
-import { chartSeries } from '@/lib/rcpchGrowth';
 import { localDate } from '@/lib/growthMeasurements';
+import {
+  ANTHRO_REFERENCES,
+  ANTHRO_CHART_FORMATS,
+  getReferenceMeta,
+  evaluateAnthroVisit,
+  generateAnthroChartSeries,
+} from '@/lib/anthroEngine';
 
 function getBirthDateFromAge(years, months, measureDate) {
   const y = parseInt(years, 10) || 0;
@@ -30,9 +56,7 @@ function getAgeFromBirthDate(birthDate, measureDate) {
   let months = end.getUTCMonth() - start.getUTCMonth();
   let days = end.getUTCDate() - start.getUTCDate();
 
-  if (days < 0) {
-    months -= 1;
-  }
+  if (days < 0) months -= 1;
   if (months < 0) {
     years -= 1;
     months += 12;
@@ -41,47 +65,85 @@ function getAgeFromBirthDate(birthDate, measureDate) {
 }
 
 const TYPES = {
+  bmi: { label: 'IMC', unit: 'kg/m²' },
   height: { label: 'Estatura', unit: 'cm' },
   weight: { label: 'Peso', unit: 'kg' },
-  bmi: { label: 'IMC', unit: 'kg/m²' },
+  wflh: { label: 'Peso/Estatura', unit: 'kg' },
   ofc: { label: 'Perímetro cefálico', unit: 'cm' },
 };
 
-const format = value => value == null ? '—' : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 2 }).format(value);
+const AGE_WINDOWS = [
+  { id: 'auto', label: 'Automático' },
+  { id: '0-2', label: '0–2 anos', range: [0, 2] },
+  { id: '0-5', label: '0–5 anos', range: [0, 5] },
+  { id: '2-20', label: '2–20 anos', range: [2, 20] },
+  { id: '5-20', label: '5–20 anos', range: [5, 20] },
+  { id: 'full', label: 'Completa' },
+];
+
+const formatNum = (value, maxDecimals = 2) =>
+  value == null || !Number.isFinite(value)
+    ? '—'
+    : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: maxDecimals }).format(value);
+
+const formatPct = value => {
+  if (value == null || !Number.isFinite(value)) return '—';
+  if (value < 0.1) return '< P0,1';
+  if (value > 99.9) return '> P99,9';
+  return `P${formatNum(value, 1)}`;
+};
+
+const formatZ = value => {
+  if (value == null || !Number.isFinite(value)) return '—';
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${formatNum(value, 2)} Z`;
+};
+
+const displayDate = value => (value ? value.split('-').reverse().join('/') : '—');
+
 const initialForm = () => ({
   birthDate: '',
   measureDate: localDate(),
   sex: 'M',
   height: '',
   weight: '',
+  ofc: '',
   gestationWeeks: 40,
   gestationDays: 0,
+  pmaWeeks: '32',
+  pmaDays: '0',
   measurement: 'combined',
   value: '',
-  diagnosis: 'none',
-  boneAge: '',
-  boneAgeType: '',
 });
-const displayDate = value => value ? value.split('-').reverse().join('/') : '—';
 
 /** Classificação Nutricional Pediátrica (OMS / SISVAN / SBP) */
-function getNutritionalDiagnosis({ type, age, z, percentile, reference: _reference = '' }) {
+function getNutritionalDiagnosis({ type, age, z, percentile, obesityMetrics }) {
   if (z == null && percentile == null) return null;
 
   if (type === 'bmi') {
-    // 0 a 5 anos (menores de 60 meses)
-    if (age != null && age < 5) {
-      if (z != null) {
-        if (z < -3) return { label: 'Magreza acentuada', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar desnutrição primária ou secundária grave. Avaliar perdas, técnica alimentar e suporte nutricional imediato.' };
-        if (z < -2) return { label: 'Magreza', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar curva de ganho de peso, aceitação alimentar e investigar infecções de repetição ou má absorção.' };
-        if (z <= 1) return { label: 'Eutrofia (Peso adequado)', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Estado nutricional normal. Manter incentivo ao aleitamento/alimentação saudável e puericultura de rotina.' };
-        if (z <= 2) return { label: 'Risco de sobrepeso', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Atenção a hábitos alimentares da família, ultraprocessados e incentivo a brincadeiras ativas e movimento livre.' };
-        if (z <= 3) return { label: 'Sobrepeso', zScore: z, badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Reeducação alimentar familiar, evitar bebidas açucaradas, restringir tempo de tela (< 2 anos: zero; 2–5 anos: máx. 1h/dia).' };
-        return { label: 'Obesidade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Rastrear comorbidades associadas, avaliar histórico gestacional e familiar, acompanhamento multidisciplinar pediátrico.' };
-      }
+    // Obesidade grave por % do P95 (CDC / AAP) em crianças >= 2 anos
+    if (age != null && age >= 2 && obesityMetrics?.pctP95 != null && obesityMetrics.pctP95 >= 120) {
+      const cls = obesityMetrics.pctP95 >= 140 ? 'Obesidade grave (Classe 3 · ≥140% P95)' : 'Obesidade grave (Classe 2 · ≥120% P95)';
+      return {
+        label: cls,
+        zScore: z,
+        badge: 'bg-rose-50 text-rose-800 border-rose-300',
+        conduta:
+          'Alto risco cardiometabólico. Rastreio laboratorial completo (perfil lipídico, glicemia/HbA1c, TGO/TGP, função renal e aferição de PA). Acompanhamento multidisciplinar intensivo com pediatria, nutrição e endocrinologia.',
+      };
     }
 
-    // 5 a 19 anos
+    // 0 a 5 anos (menores de 60 meses) — OMS/SISVAN
+    if (age != null && age < 5 && z != null) {
+      if (z < -3) return { label: 'Magreza acentuada', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar desnutrição primária ou secundária grave. Avaliar perdas, técnica alimentar e suporte nutricional imediato.' };
+      if (z < -2) return { label: 'Magreza', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar curva de ganho de peso, aceitação alimentar e investigar infecções de repetição ou má absorção.' };
+      if (z <= 1) return { label: 'Eutrofia (Peso adequado)', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Estado nutricional normal. Manter incentivo ao aleitamento/alimentação saudável e puericultura de rotina.' };
+      if (z <= 2) return { label: 'Risco de sobrepeso', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Atenção a hábitos alimentares da família, ultraprocessados e incentivo a brincadeiras ativas e movimento livre.' };
+      if (z <= 3) return { label: 'Sobrepeso', zScore: z, badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Reeducação alimentar familiar, evitar bebidas açucaradas, restringir tempo de tela (< 2 anos: zero; 2–5 anos: máx. 1h/dia).' };
+      return { label: 'Obesidade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Rastrear comorbidades associadas, avaliar histórico gestacional e familiar, acompanhamento multidisciplinar pediátrico.' };
+    }
+
+    // 5 a 19/20 anos — OMS/SISVAN
     if (z != null) {
       if (z < -3) return { label: 'Magreza acentuada', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar transtornos alimentares, doenças consumptivas crônicas ou desnutrição grave. Encaminhar para acompanhamento intensivo.' };
       if (z < -2) return { label: 'Magreza', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar ingestão calórica e de micronutrientes, hábitos familiares e descartar comorbidades de base.' };
@@ -90,39 +152,35 @@ function getNutritionalDiagnosis({ type, age, z, percentile, reference: _referen
       if (z <= 3) return { label: 'Obesidade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Rastreio clínico e laboratorial: perfil lipídico, glicemia de jejum, transaminases e aferição de PA. Plano familiar de mudança de hábitos.' };
       return { label: 'Obesidade grave', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Rastreio completo de síndrome metabólica, esteatose hepática e risco cardiovascular. Acompanhamento conjunto com endocrinologia/nutrição.' };
     }
-
-    // Fallback por percentil
-    if (percentile != null) {
-      if (percentile < 3) return { label: 'Baixo Peso (P < 3)', badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar ingesta calórica e investigar causas secundárias.' };
-      if (percentile <= 85) return { label: 'Eutrofia (P3 a P85)', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Peso adequado para a estatura e idade.' };
-      if (percentile <= 97) return { label: 'Sobrepeso (P85 a P97)', badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Orientar hábitos saudáveis e redução de sedentarismo.' };
-      return { label: 'Obesidade (P > 97)', badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar comorbidades e iniciar conduta multidisciplinar.' };
-    }
   }
 
-  if (type === 'height') {
-    if (z != null) {
-      if (z < -3) return { label: 'Muito baixa estatura para a idade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar causas endócrinas, genéticas (ex.: Turner), doenças crônicas ou retardo constitucional. Calcular altura-alvo.' };
-      if (z < -2) return { label: 'Baixa estatura para a idade', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Calcular velocidade de crescimento, avaliar canal de crescimento familiar e idade óssea.' };
-      return { label: 'Estatura adequada para a idade', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Crescimento estatural dentro da faixa de normalidade para idade e sexo.' };
-    }
+  if (type === 'wflh' && z != null) {
+    if (z < -3) return { label: 'Magreza acentuada (Peso/Estatura)', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Desnutrição aguda grave (wasting). Avaliar critérios de internação, hipoglicemia e reabilitação nutricional.' };
+    if (z < -2) return { label: 'Magreza (Peso/Estatura)', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Desnutrição aguda moderada. Investigar perdas, ingesta calórica e acompanhar ganho ponderal próximo.' };
+    if (z <= 1) return { label: 'Eutrofia (Peso/Estatura adequado)', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Proporção peso-estatura dentro da normalidade para a idade.' };
+    if (z <= 2) return { label: 'Risco de sobrepeso', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Revisar densidade calórica, mamadeiras/fórmulas e hábitos alimentares familiares.' };
+    if (z <= 3) return { label: 'Sobrepeso', zScore: z, badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Reeducação alimentar familiar e monitoramento trimestral do canal de crescimento.' };
+    return { label: 'Obesidade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Avaliação pediátrica detalhada de ganho ponderal acelerado e orientação nutricional estruturada.' };
   }
 
-  if (type === 'weight') {
-    if (z != null) {
-      if (z < -3) return { label: 'Muito baixo peso para a idade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigação clínica de desnutrição e acompanhamento próximo do ganho ponderal.' };
-      if (z < -2) return { label: 'Baixo peso para a idade', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar histórico alimentar e curva de crescimento prévia.' };
-      if (z <= 2) return { label: 'Peso adequado para a idade', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Peso dentro do esperado para a faixa etária.' };
-      return { label: 'Peso elevado para a idade', zScore: z, badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Avaliar IMC para estatura para confirmação de sobrepeso/obesidade.' };
-    }
+  if (type === 'height' && z != null) {
+    if (z < -3) return { label: 'Muito baixa estatura para a idade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar causas endócrinas, genéticas (ex.: Turner, Noonan), doenças crônicas ou desnutrição crônica. Calcular altura-alvo parental.' };
+    if (z < -2) return { label: 'Baixa estatura para a idade', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Calcular velocidade de crescimento, avaliar canal de crescimento familiar e idade óssea.' };
+    if (z <= 2) return { label: 'Estatura adequada para a idade', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Crescimento estatural dentro da faixa de normalidade para idade e sexo.' };
+    return { label: 'Estatura elevada para a idade (> +2 Z)', zScore: z, badge: 'bg-sky-50 text-sky-700 border-sky-200', conduta: 'Confrontar com estatura-alvo familiar e estágio puberal; descartar puberdade precoce ou síndromes de hipercrescimento se aceleração súbita.' };
   }
 
-  if (type === 'ofc') {
-    if (z != null) {
-      if (z < -2) return { label: 'Microcefalia (PC < -2 Z)', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Avaliar fechamento prematuro de suturas (craniossinostose), infecções congênitas e marco do neurodesenvolvimento.' };
-      if (z <= 2) return { label: 'Normocefalia (PC adequado)', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Perímetro cefálico adequado para a idade.' };
-      return { label: 'Macrocefalia (PC > +2 Z)', zScore: z, badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Avaliar histórico familiar (macrocefalia benigna), sinais de hipertensão intracraniana e fontanela.' };
-    }
+  if (type === 'weight' && z != null) {
+    if (z < -3) return { label: 'Muito baixo peso para a idade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigação clínica de desnutrição e acompanhamento próximo do ganho ponderal.' };
+    if (z < -2) return { label: 'Baixo peso para a idade', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar histórico alimentar e curva de crescimento prévia.' };
+    if (z <= 2) return { label: 'Peso adequado para a idade', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Peso dentro do esperado para a faixa etária.' };
+    return { label: 'Peso elevado para a idade (> +2 Z)', zScore: z, badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Avaliar IMC para idade ou Peso/Estatura para confirmação de sobrepeso/obesidade.' };
+  }
+
+  if (type === 'ofc' && z != null) {
+    if (z < -2) return { label: 'Microcefalia (PC < -2 Z)', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Avaliar fechamento prematuro de suturas (craniossinostose), infecções congênitas, perímetro cefálico parental e marcos do neurodesenvolvimento.' };
+    if (z <= 2) return { label: 'Normocefalia (PC adequado)', zScore: z, badge: 'bg-emerald-50 text-emerald-700 border-emerald-200', conduta: 'Perímetro cefálico adequado para idade e sexo.' };
+    return { label: 'Macrocefalia (PC > +2 Z)', zScore: z, badge: 'bg-orange-50 text-orange-700 border-orange-200', conduta: 'Avaliar perímetro cefálico familiar (macrocefalia familiar benigna), fontanela, curva evolutiva e sinais de hipertensão intracraniana.' };
   }
 
   return null;
@@ -134,6 +192,12 @@ export function formatAgeYearsMonths(rowOrAge, measureDate, birthDate) {
   let ageYears = null;
 
   if (typeof rowOrAge === 'object' && rowOrAge !== null) {
+    if (rowOrAge.referenceId === 'fenton2025' && Number.isFinite(rowOrAge.age)) {
+      const totalDays = Math.round(rowOrAge.age * 7);
+      const w = Math.floor(totalDays / 7);
+      const d = totalDays % 7;
+      return `${w} sem ${d} d (IGc)`;
+    }
     bDate = rowOrAge.birthDate;
     mDate = rowOrAge.date;
     ageYears = rowOrAge.age;
@@ -141,7 +205,7 @@ export function formatAgeYearsMonths(rowOrAge, measureDate, birthDate) {
     ageYears = rowOrAge;
   }
 
-  if (bDate && mDate) {
+  if (bDate && mDate && !(typeof rowOrAge === 'object' && rowOrAge?.ageInfo?.usedCorrectedAge)) {
     const ageObj = getAgeFromBirthDate(bDate, mDate);
     if (ageObj) {
       const { years, months } = ageObj;
@@ -151,12 +215,8 @@ export function formatAgeYearsMonths(rowOrAge, measureDate, birthDate) {
         const days = Math.max(0, Math.round((end.getTime() - start.getTime()) / 86400000));
         return days === 1 ? '1 dia' : `${days} dias`;
       }
-      if (years === 0) {
-        return months === 1 ? '1 mês' : `${months} meses`;
-      }
-      if (months === 0) {
-        return years === 1 ? '1 ano' : `${years} anos`;
-      }
+      if (years === 0) return months === 1 ? '1 mês' : `${months} meses`;
+      if (months === 0) return years === 1 ? '1 ano' : `${years} anos`;
       return `${years} ${years === 1 ? 'ano' : 'anos'} e ${months} ${months === 1 ? 'mês' : 'meses'}`;
     }
   }
@@ -169,179 +229,294 @@ export function formatAgeYearsMonths(rowOrAge, measureDate, birthDate) {
       const days = Math.round(ageYears * 365.25);
       return days <= 1 ? '1 dia' : `${days} dias`;
     }
-    if (years === 0) {
-      return months === 1 ? '1 mês' : `${months} meses`;
-    }
-    if (months === 0) {
-      return years === 1 ? '1 ano' : `${years} anos`;
-    }
+    if (years === 0) return months === 1 ? '1 mês' : `${months} meses`;
+    if (months === 0) return years === 1 ? '1 ano' : `${years} anos`;
     return `${years} ${years === 1 ? 'ano' : 'anos'} e ${months} ${months === 1 ? 'mês' : 'meses'}`;
   }
 
   return '—';
 }
 
-function getCentilesAtAge(series, targetAge) {
-  if (!series || !series.length || !Number.isFinite(targetAge)) return [];
-  const coveringCurves = series.filter(c => {
+function getCurvesAtX(series, targetX) {
+  if (!series || !series.length || !Number.isFinite(targetX)) return [];
+  const covering = series.filter(c => {
     if (!c.data || !c.data.length) return false;
-    const minAge = c.data[0].age;
-    const maxAge = c.data[c.data.length - 1].age;
-    return targetAge >= minAge - 0.05 && targetAge <= maxAge + 0.05;
+    const minX = c.data[0].x;
+    const maxX = c.data[c.data.length - 1].x;
+    return targetX >= minX - 0.05 && targetX <= maxX + 0.05;
   });
+  const chosen = covering.length > 0 ? covering : series;
+  const map = new Map();
 
-  const curvesToUse = coveringCurves.length > 0 ? coveringCurves : series;
-  const centileMap = new Map();
-
-  for (const curve of curvesToUse) {
-    const key = curve.centile != null ? curve.centile : curve.sds;
-    if (centileMap.has(key)) continue;
-
+  for (const curve of chosen) {
+    if (map.has(curve.label)) continue;
     const pts = curve.data;
     if (!pts.length) continue;
-    let interpolatedVal = pts[0].value;
-    if (targetAge <= pts[0].age) {
-      interpolatedVal = pts[0].value;
-    } else if (targetAge >= pts[pts.length - 1].age) {
-      interpolatedVal = pts[pts.length - 1].value;
+    let val = pts[0].value;
+    if (targetX <= pts[0].x) {
+      val = pts[0].value;
+    } else if (targetX >= pts[pts.length - 1].x) {
+      val = pts[pts.length - 1].value;
     } else {
-      const idx = pts.findIndex(p => p.age >= targetAge);
-      if (idx === 0) {
-        interpolatedVal = pts[0].value;
-      } else if (idx > 0) {
+      const idx = pts.findIndex(p => p.x >= targetX);
+      if (idx === 0) val = pts[0].value;
+      else if (idx > 0) {
         const p0 = pts[idx - 1];
         const p1 = pts[idx];
-        const t = (targetAge - p0.age) / (p1.age - p0.age || 1);
-        interpolatedVal = p0.value + t * (p1.value - p0.value);
+        const t = (targetX - p0.x) / (p1.x - p0.x || 1);
+        val = p0.value + t * (p1.value - p0.value);
       }
     }
-    centileMap.set(key, {
-      centile: curve.centile,
-      sds: curve.sds,
-      value: interpolatedVal,
+    map.set(curve.label, {
+      label: curve.label,
+      sortKey: curve.sortKey,
+      isMedian: curve.isMedian,
+      isWarning: curve.isWarning,
+      isExtreme: curve.isExtreme,
+      value: val,
     });
   }
 
-  return Array.from(centileMap.values()).sort((a, b) => {
-    if (a.centile != null && b.centile != null) return a.centile - b.centile;
-    return a.sds - b.sds;
-  });
+  return Array.from(map.values()).sort((a, b) => b.sortKey - a.sortKey);
 }
 
-function CustomGrowthTooltip({ active = false, label = null, series, points: _points = null, rows, type, mode, isSds = false }) {
+function CustomGrowthTooltip({ active = false, label = null, series, rows, type, mode, referenceId }) {
   if (!active || label == null) return null;
-  const targetAge = Number(label);
-  if (!Number.isFinite(targetAge)) return null;
+  const targetX = Number(label);
+  if (!Number.isFinite(targetX)) return null;
 
-  const ageFormatted = formatAgeYearsMonths(targetAge);
-  const centiles = mode === 'z' ? [] : getCentilesAtAge(series, targetAge);
-  const nearRow = rows?.find(r => Math.abs(r.age - targetAge) < 0.12);
+  const isLengthAxis = type === 'wflh';
+  const isPma = referenceId === 'fenton2025';
+  const curves = mode === 'z' ? [] : getCurvesAtX(series, targetX);
+  const tolerance = isLengthAxis ? 0.8 : isPma ? 0.35 : 0.15;
+  const nearRow = rows?.find(r => {
+    const rx = isLengthAxis ? r.height : r.age;
+    return rx != null && Math.abs(rx - targetX) < tolerance;
+  });
+
+  const headerPrimary = isLengthAxis
+    ? `${formatNum(targetX, 1)} cm`
+    : isPma
+      ? `${formatNum(targetX, 1)} semanas IGc`
+      : `${formatNum(targetX, 2)} anos`;
+
+  const headerSub = isLengthAxis
+    ? 'Comprimento / Estatura'
+    : isPma
+      ? 'Idade pós-menstrual'
+      : formatAgeYearsMonths(targetX);
+
+  const patientVal = type === 'wflh' ? nearRow?.weight : nearRow?.[type];
 
   return (
-    <div className="bg-white p-3 rounded-xl shadow-lg border border-slate-200 text-xs min-w-[170px] space-y-2">
-      <div className="border-b border-slate-100 pb-1">
-        <span className="font-bold text-slate-800 block text-xs">
-          {format(targetAge)} anos
-        </span>
-        <span className="text-[11px] text-slate-500 font-medium">
-          {ageFormatted}
-        </span>
+    <div className="bg-white/95 backdrop-blur-xs p-3 rounded-xl shadow-lg border border-slate-200 text-xs min-w-[185px] space-y-2">
+      <div className="border-b border-slate-100 pb-1.5">
+        <span className="font-bold text-slate-800 block text-xs">{headerPrimary}</span>
+        <span className="text-[11px] text-slate-500 font-medium">{headerSub}</span>
       </div>
 
-      {nearRow && (
+      {nearRow && nearRow.scores?.[type]?.z != null && (
         <div className="bg-teal-50 border border-teal-200 p-2 rounded-lg space-y-0.5">
-          <span className="text-[10px] font-bold text-brand-teal uppercase tracking-wide block">
-            Aferição do paciente
+          <span className="text-[10px] font-bold text-teal-700 uppercase tracking-wide block">
+            Medição do paciente · {displayDate(nearRow.date)}
           </span>
-          <div className="font-bold text-slate-800 text-sm">
-            {format(nearRow[type])} {TYPES[type].unit}
+          <div className="font-bold text-slate-900 text-sm">
+            {formatNum(patientVal)} {TYPES[type].unit}
           </div>
-          <div className="text-[11px] text-slate-600 font-medium">
-            {nearRow.scores?.[type]?.percentile != null ? `P${format(nearRow.scores[type].percentile)}` : ''}
-            {nearRow.scores?.[type]?.z != null ? ` · Escore Z ${format(nearRow.scores[type].z)}` : ''}
+          <div className="text-[11px] text-slate-700 font-medium">
+            {formatPct(nearRow.scores[type].percentile)} · {formatZ(nearRow.scores[type].z)}
           </div>
         </div>
       )}
 
       {mode === 'z' ? (
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide block">
-            Curvas de Desvio Padrão
+            Faixas de Escore Z
           </span>
-          {[-3, -2, -1, 0, 1, 2, 3].map(z => (
-            <div key={z} className={`flex justify-between py-0.5 ${z === 0 ? 'font-bold text-brand-navy' : 'text-slate-600'}`}>
-              <span>{z > 0 ? `+${z}` : z} Z:</span>
-              <span>{z} SDS</span>
+          {[3, 2, 1, 0, -1, -2, -3].map(z => (
+            <div key={z} className={`flex justify-between py-0.5 ${z === 0 ? 'font-bold text-[#164B73]' : 'text-slate-600'}`}>
+              <span>{z > 0 ? `+${z}` : z} Z</span>
+              <span>{z === 0 ? 'Mediana' : `${z} DP`}</span>
             </div>
           ))}
         </div>
-      ) : centiles.length > 0 ? (
-        <div className="space-y-1">
+      ) : curves.length > 0 ? (
+        <div className="space-y-0.5">
           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide block">
             Curvas {TYPES[type].label} ({TYPES[type].unit})
           </span>
-          {centiles.map(c => {
-            const isMedian = c.centile === 50 || c.sds === 0;
-            const labelStr = isSds ? `${c.sds > 0 ? `+${c.sds}` : c.sds} Z` : `P${c.centile}`;
-            return (
-              <div
-                key={labelStr}
-                className={`flex justify-between py-0.5 items-center ${
-                  isMedian
-                    ? 'font-bold text-brand-navy bg-slate-50 px-1.5 rounded'
-                    : 'text-slate-600'
-                }`}
-              >
-                <span>{labelStr}:</span>
-                <span className="font-mono">{format(c.value)}</span>
-              </div>
-            );
-          })}
+          {curves.map(c => (
+            <div
+              key={c.label}
+              className={`flex justify-between py-0.5 items-center gap-3 ${
+                c.isMedian
+                  ? 'font-bold text-[#164B73] bg-sky-50/80 px-1.5 rounded'
+                  : c.isExtreme
+                    ? 'text-rose-700 font-medium'
+                    : c.isWarning
+                      ? 'text-amber-700'
+                      : 'text-slate-600'
+              }`}
+            >
+              <span>{c.label}:</span>
+              <span className="font-mono">{formatNum(c.value)}</span>
+            </div>
+          ))}
         </div>
       ) : null}
     </div>
   );
 }
 
-function GrowthPlot({ rows, type, sex, reference, diagnosis, formatChoice, custom, isSds, mode, zoom, monochrome }) {
-  const [loaded, setLoaded] = useState({ key: '', series: [], error: '' });
-  const key = `${reference}/${sex}/${type}/${diagnosis}/${formatChoice}/${custom}/${isSds}`;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    request(`/growth/charts?reference=${reference}&sex=${sex}&type=${type}&diagnosis=${diagnosis}&format=${formatChoice}&custom=${encodeURIComponent(custom)}&isSds=${isSds}`, { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setLoaded({ key, series: chartSeries(data, sex, type), error: '' }); })
-      .catch(e => { if (!controller.signal.aborted) setLoaded({ key, series: [], error: e.message }); });
-    return () => controller.abort();
-  }, [key, reference, sex, type, diagnosis, formatChoice, custom, isSds]);
-
-  const series = loaded.key === key ? loaded.series : [];
-  const points = rows.filter(r => r.scores?.[type]?.z != null).map(r => ({ age: r.age, value: mode === 'z' ? r.scores[type].z : r[type] }));
-  const allAges = [...series.flatMap(c => c.data.map(p => p.age)), ...points.map(p => p.age)];
-  const low = allAges.length ? Math.min(...allAges) : 0, high = allAges.length ? Math.max(...allAges) : (reference === 'who' ? 19 : 20);
-  const domain = zoom && points.length ? [Math.max(low, Math.min(...points.map(p => p.age)) - 1), Math.max(...points.map(p => p.age)) + 1] : [low, high];
-  const vals = mode === 'z' ? [-3, 3, ...points.map(p => p.value)] : [...series.flatMap(c => c.data.map(p => p.value)), ...points.map(p => p.value)];
-  const min = vals.length ? Math.min(...vals) : 0, max = vals.length ? Math.max(...vals) : 1, pad = Math.max((max - min) * 0.08, 0.5);
-
-  if (loaded.key !== key) {
-    return (
-      <div className="growth-empty flex flex-col items-center justify-center min-h-[360px]" role="status">
-        <div className="w-8 h-8 border-3 border-primary/20 border-t-primary rounded-full animate-spin mb-3" />
-        <p className="font-semibold text-primary">Carregando curvas de {reference === 'who' ? 'OMS/WHO' : 'CDC'}…</p>
-        <span className="text-xs text-muted-foreground mt-1">Sincronizando coordenadas com o motor digital RCPCH</span>
-      </div>
-    );
+function getCurveStroke(curve, monochrome) {
+  if (monochrome) {
+    if (curve.isMedian) return { stroke: '#1E293B', width: 2.4, dash: '' };
+    if (curve.isExtreme) return { stroke: '#475569', width: 1.5, dash: '2 3' };
+    if (curve.isWarning) return { stroke: '#475569', width: 1.4, dash: '5 3' };
+    return { stroke: '#94A3B8', width: 1.1, dash: '4 4' };
   }
+  if (curve.isMedian) return { stroke: '#0F4C81', width: 2.5, dash: '' };
+  if (curve.isExtendedRatio) return { stroke: '#BE123C', width: 1.7, dash: '3 3' };
+  if (curve.isExtreme) return { stroke: '#E11D48', width: 1.4, dash: '4 3' };
+  if (curve.isWarning) return { stroke: '#D97706', width: 1.5, dash: '5 3' };
+  return { stroke: '#7CA3C8', width: 1.15, dash: '4 3' };
+}
 
-  if (loaded.error) {
-    return (
-      <div className="growth-empty border-red-200 bg-red-50 text-red-800" role="alert">
-        <AlertTriangle className="w-6 h-6 mx-auto mb-2 text-red-500" />
-        <p className="font-semibold">{loaded.error}</p>
-        <p className="text-xs mt-1 text-red-700">As curvas não foram substituídas por outra referência.</p>
-      </div>
-    );
-  }
+function GrowthPlot({
+  rows,
+  type,
+  sex,
+  reference,
+  formatId,
+  custom,
+  customIsSds,
+  mode,
+  zoom,
+  monochrome,
+  ageWindow,
+  wflhVariant,
+}) {
+  const refMeta = getReferenceMeta(reference);
+  const isLengthAxis = type === 'wflh';
+  const isPma = refMeta.axis === 'pmaWeeks';
+
+  // Build points plotted for the current measure
+  const points = useMemo(() => {
+    return rows
+      .filter(r => r.scores?.[type]?.z != null)
+      .map(r => {
+        const xVal = isLengthAxis ? r.height : r.age;
+        const yVal = mode === 'z' ? r.scores[type].z : (isLengthAxis ? r.weight : r[type]);
+        return { x: xVal, value: yVal, date: r.date };
+      })
+      .filter(p => Number.isFinite(p.x) && Number.isFinite(p.value))
+      .sort((a, b) => a.x - b.x);
+  }, [rows, type, mode, isLengthAxis]);
+
+  // Resolve smart age window when viewing standard age-axis charts
+  const resolvedWindow = useMemo(() => {
+    if (isLengthAxis || isPma) return null;
+    const maxRefAge = (refMeta.maxAgeMonths || 228) / 12;
+    const minRefAge = (refMeta.minAgeMonths || 0) / 12;
+    if (type === 'ofc' && (reference === 'who' || reference === 'cdc')) {
+      return [0, reference === 'who' ? 5 : 3];
+    }
+    if (ageWindow === 'full') return [minRefAge, maxRefAge];
+    if (ageWindow !== 'auto') {
+      const preset = AGE_WINDOWS.find(w => w.id === ageWindow);
+      if (preset?.range) {
+        return [Math.max(minRefAge, preset.range[0]), Math.min(maxRefAge, preset.range[1])];
+      }
+    }
+    // Auto window adapts cleanly to the patient's age so infants aren't squished into 0–19y!
+    if (points.length > 0) {
+      const minPt = Math.min(...points.map(p => p.x));
+      const maxPt = Math.max(...points.map(p => p.x));
+      if (maxPt <= 2 && minRefAge < 2) return [0, Math.min(2, maxRefAge)];
+      if (maxPt <= 5 && minRefAge < 5) return [0, Math.min(5, maxRefAge)];
+      if (minPt >= 5) return [Math.max(minRefAge, 5), maxRefAge];
+      if (minPt >= 2) return [Math.max(minRefAge, 2), maxRefAge];
+    }
+    return [minRefAge, maxRefAge];
+  }, [ageWindow, isLengthAxis, isPma, points, refMeta, reference, type]);
+
+  const { series, xDomain, xAxisLabel } = useMemo(() => {
+    return generateAnthroChartSeries({
+      referenceId: reference,
+      sex,
+      measure: type,
+      wflhVariant,
+      formatId,
+      customValues: custom,
+      customIsSds,
+      ageWindow: resolvedWindow,
+    });
+  }, [reference, sex, type, wflhVariant, formatId, custom, customIsSds, resolvedWindow]);
+
+  const domainX = useMemo(() => {
+    if (zoom && points.length > 0) {
+      const padX = isLengthAxis ? 6 : isPma ? 2.5 : Math.max(0.5, (Math.max(...points.map(p => p.x)) - Math.min(...points.map(p => p.x))) * 0.3 + 0.8);
+      const lo = Math.max(xDomain[0], Math.min(...points.map(p => p.x)) - padX);
+      const hi = Math.min(xDomain[1], Math.max(...points.map(p => p.x)) + padX);
+      return [Math.round(lo * 10) / 10, Math.round(hi * 10) / 10];
+    }
+    if (resolvedWindow) {
+      return [
+        Math.max(xDomain[0], resolvedWindow[0]),
+        Math.min(xDomain[1], resolvedWindow[1]),
+      ];
+    }
+    return xDomain;
+  }, [zoom, points, xDomain, resolvedWindow, isLengthAxis, isPma]);
+
+  // Compute Y-axis domain strictly from visible points inside domainX
+  const domainY = useMemo(() => {
+    if (mode === 'z') {
+      const zVals = [-3.2, 3.2, ...points.map(p => p.value)];
+      return [Math.floor(Math.min(...zVals) - 0.3), Math.ceil(Math.max(...zVals) + 0.3)];
+    }
+    const visibleVals = [
+      ...series.flatMap(c =>
+        c.data
+          .filter(p => p.x >= domainX[0] - 0.1 && p.x <= domainX[1] + 0.1)
+          .map(p => p.value)
+      ),
+      ...points.map(p => p.value),
+    ];
+    if (!visibleVals.length) return [0, 30];
+    const min = Math.min(...visibleVals);
+    const max = Math.max(...visibleVals);
+    const pad = Math.max((max - min) * 0.07, 0.6);
+    return [Math.max(0, Math.floor((min - pad) * 10) / 10), Math.ceil((max + pad) * 10) / 10];
+  }, [mode, series, points, domainX]);
+
+  // Identify rightmost segment so we only draw end-of-curve labels on the right edge
+  const maxSeg = useMemo(() => (series.length ? Math.max(...series.map(s => s.segment)) : 0), [series]);
+
+  // Right-edge labels for each curve (only on the rightmost segment!)
+  const rightEdgeLabels = useMemo(() => {
+    if (mode === 'z' || !series.length) return [];
+    const labels = [];
+    for (const c of series) {
+      if (c.segment !== maxSeg) continue;
+      // Find last point within domainX
+      const inView = c.data.filter(p => p.x <= domainX[1] + 0.05);
+      const lastPt = inView.at(-1);
+      if (lastPt) {
+        labels.push({
+          label: c.label,
+          y: lastPt.value,
+          x: lastPt.x,
+          isMedian: c.isMedian,
+          isWarning: c.isWarning,
+          isExtreme: c.isExtreme,
+          isExtendedRatio: c.isExtendedRatio,
+        });
+      }
+    }
+    return labels;
+  }, [mode, series, domainX, maxSeg]);
 
   if (!series.length) {
     return (
@@ -352,72 +527,183 @@ function GrowthPlot({ rows, type, sex, reference, diagnosis, formatChoice, custo
     );
   }
 
+  const showTwoYearSplit = !isLengthAxis && !isPma && (reference === 'who' || reference === 'klinefelter') && domainX[0] < 2 && domainX[1] > 2;
+
   return (
-    <div className="growth-plot" role="img" aria-label={`Gráfico de ${TYPES[type].label}, ${mode === 'z' ? 'escore Z' : 'percentis'} ${reference.toUpperCase()}. ${rows.length} medições. Valores na tabela abaixo.`}>
-      <ResponsiveContainer width="100%" height={410}>
-        <ComposedChart margin={{ top: 20, right: 20, bottom: 25, left: 0 }}>
+    <div
+      className="growth-plot"
+      role="img"
+      aria-label={`Gráfico de ${TYPES[type].label}, ${mode === 'z' ? 'escore Z' : 'curvas de referência'} ${refMeta.shortLabel}. ${rows.length} medições.`}
+    >
+      <ResponsiveContainer width="100%" height={430}>
+        <ComposedChart margin={{ top: 18, right: 54, bottom: 26, left: 4 }}>
           <CartesianGrid stroke="#e7edf4" strokeDasharray="3 3" />
           <XAxis
             type="number"
-            dataKey="age"
-            domain={domain}
+            dataKey="x"
+            domain={domainX}
             allowDataOverflow
-            tick={{ fontSize: 11 }}
-            tickFormatter={format}
-            label={{ value: 'Idade corrigida (anos)', position: 'insideBottom', offset: -5, fontSize: 11 }}
+            tick={{ fontSize: 11, fill: '#475569' }}
+            tickFormatter={v => formatNum(v, isLengthAxis || isPma ? 0 : 1)}
+            label={{ value: xAxisLabel, position: 'insideBottom', offset: -8, fontSize: 11, fill: '#334155', fontWeight: 600 }}
           />
           <YAxis
             type="number"
             dataKey="value"
-            domain={[Math.floor(min - pad), Math.ceil(max + pad)]}
-            width={48}
-            tick={{ fontSize: 11 }}
-            label={{ value: mode === 'z' ? 'Escore Z (SDS)' : TYPES[type].unit, angle: -90, position: 'insideLeft', fontSize: 11 }}
+            domain={domainY}
+            allowDataOverflow
+            width={50}
+            tick={{ fontSize: 11, fill: '#475569' }}
+            tickFormatter={v => formatNum(v, 1)}
+            label={{
+              value: mode === 'z' ? 'Escore Z (DP)' : `${TYPES[type].label} (${TYPES[type].unit})`,
+              angle: -90,
+              position: 'insideLeft',
+              offset: 10,
+              fontSize: 11,
+              fill: '#334155',
+              fontWeight: 600,
+            }}
           />
           <Tooltip
             content={
               <CustomGrowthTooltip
                 series={series}
-                points={points}
                 rows={rows}
                 type={type}
                 mode={mode}
-                isSds={isSds}
+                referenceId={reference}
               />
             }
           />
+
+          {showTwoYearSplit && (
+            <ReferenceLine
+              x={2}
+              stroke="#94A3B8"
+              strokeDasharray="2 4"
+              strokeWidth={1}
+              label={{ value: '2a (deitado → em pé)', position: 'insideTopRight', fontSize: 10, fill: '#64748B' }}
+            />
+          )}
+
           {mode === 'z'
             ? [-3, -2, -1, 0, 1, 2, 3].map(z => (
                 <ReferenceLine
                   key={z}
                   y={z}
-                  stroke={z === 0 ? '#164B73' : z === -2 || z === 2 ? '#E11D48' : '#c7d4e2'}
+                  stroke={
+                    monochrome
+                      ? z === 0 ? '#1E293B' : '#94A3B8'
+                      : z === 0
+                        ? '#0F4C81'
+                        : Math.abs(z) === 3
+                          ? '#E11D48'
+                          : Math.abs(z) === 2
+                            ? '#D97706'
+                            : '#CBD5E1'
+                  }
                   strokeDasharray={z === 0 ? '' : '4 4'}
-                  strokeWidth={z === 0 ? 1.5 : 1}
+                  strokeWidth={z === 0 ? 2 : Math.abs(z) >= 2 ? 1.4 : 1}
+                  label={{
+                    value: `${z > 0 ? `+${z}` : z} Z`,
+                    position: 'right',
+                    fontSize: 10,
+                    fill: z === 0 ? '#0F4C81' : '#64748B',
+                    fontWeight: z === 0 ? 700 : 500,
+                  }}
                 />
               ))
-            : series.map(c => (
-                <Line
-                  key={c.id}
-                  data={c.data}
-                  dataKey="value"
-                  name={isSds ? `${c.sds} Z` : `P${c.centile}`}
-                  type="linear"
-                  dot={false}
-                  stroke={monochrome ? '#617080' : c.centile === 50 ? '#164B73' : '#91adcb'}
-                  strokeWidth={c.centile === 50 ? 2.5 : 1.2}
-                  strokeDasharray={c.centile === 50 ? '' : '5 3'}
-                  isAnimationActive={false}
-                />
-              ))}
-          <Scatter data={points} name="Medições" fill="#20A6A6" isAnimationActive={false} />
+            : series.map(c => {
+                const st = getCurveStroke(c, monochrome);
+                const visiblePts = c.data.filter(p => p.x >= domainX[0] - 0.05 && p.x <= domainX[1] + 0.05);
+                const lastIdx = visiblePts.length - 1;
+                const drawLabel = c.segment === maxSeg && lastIdx >= 0;
+                return (
+                  <Line
+                    key={c.id}
+                    data={visiblePts}
+                    dataKey="value"
+                    name={c.label}
+                    type="monotone"
+                    dot={false}
+                    activeDot={false}
+                    stroke={st.stroke}
+                    strokeWidth={st.width}
+                    strokeDasharray={st.dash}
+                    isAnimationActive={false}
+                    label={
+                      drawLabel
+                        ? ({ x, y, index }) =>
+                            index === lastIdx && Number.isFinite(x) && Number.isFinite(y) ? (
+                              <text
+                                x={x + 5}
+                                y={y + 3}
+                                fill={st.stroke}
+                                fontSize={10}
+                                fontWeight={c.isMedian ? 700 : 600}
+                              >
+                                {c.label}
+                              </text>
+                            ) : null
+                        : false
+                    }
+                  />
+                );
+              })}
+
+          {/* Patient trajectory line when 2+ points exist */}
+          {points.length >= 2 && (
+            <Line
+              data={points}
+              dataKey="value"
+              name="Trajetória"
+              type="linear"
+              stroke={monochrome ? '#0F172A' : '#0D9488'}
+              strokeWidth={2.4}
+              dot={false}
+              isAnimationActive={false}
+            />
+          )}
+
+          {/* Patient measurement dots */}
+          <Scatter
+            data={points}
+            name="Medições"
+            fill={monochrome ? '#0F172A' : '#0D9488'}
+            stroke="#FFFFFF"
+            strokeWidth={2}
+            isAnimationActive={false}
+          />
         </ComposedChart>
       </ResponsiveContainer>
-      <div className="growth-legend">
-        {mode === 'centiles' && [...new Set(series.map(c => isSds ? `${c.sds} Z` : `P${c.centile}`))].map(label => (
-          <span key={label}>{label}</span>
-        ))}
-        <strong className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-[#20A6A6] inline-block" />● Medições</strong>
+
+      {/* Clean Legend */}
+      <div className="growth-legend flex-wrap">
+        {mode === 'centiles' &&
+          rightEdgeLabels
+            .slice()
+            .sort((a, b) => a.y - b.y)
+            .map(item => (
+              <span
+                key={item.label}
+                className={
+                  item.isMedian
+                    ? 'font-bold text-[#0F4C81] bg-sky-50 border-sky-200'
+                    : item.isExtreme || item.isExtendedRatio
+                      ? 'text-rose-700 bg-rose-50/70 border-rose-200'
+                      : item.isWarning
+                        ? 'text-amber-800 bg-amber-50/70 border-amber-200'
+                        : ''
+                }
+              >
+                {item.label}
+              </span>
+            ))}
+        <strong className="flex items-center gap-1.5 text-teal-800">
+          <span className="w-2.5 h-2.5 rounded-full bg-teal-600 inline-block ring-2 ring-teal-200" />
+          Paciente ({points.length})
+        </strong>
       </div>
     </div>
   );
@@ -425,11 +711,10 @@ function GrowthPlot({ rows, type, sex, reference, diagnosis, formatChoice, custo
 
 export default function IMC() {
   const [reference, setReference] = useState('who');
-  const [formatChoice, setFormatChoice] = useState('three-percent-centiles');
+  const [formatId, setFormatId] = useState('who-z');
   const [customInput, setCustomInput] = useState('3;10;25;50;75;90;97');
   const [custom, setCustom] = useState('3;10;25;50;75;90;97');
-  const [isSds, setIsSds] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [customIsSds, setCustomIsSds] = useState(false);
   const [form, setForm] = useState(initialForm);
   const [ageMode, setAgeMode] = useState('age'); // 'age' | 'birthDate'
   const [ageYears, setAgeYears] = useState('');
@@ -437,83 +722,179 @@ export default function IMC() {
   const [rows, setRows] = useState([]);
   const [type, setType] = useState('bmi');
   const [mode, setMode] = useState('centiles');
+  const [ageWindow, setAgeWindow] = useState('auto');
+  const [wflhVariant, setWflhVariant] = useState('wfl');
   const [zoom, setZoom] = useState(false);
   const [monochrome, setMonochrome] = useState(false);
   const [error, setError] = useState('');
   const [resetPending, setResetPending] = useState(false);
   const { isFavorite, toggleFavorite } = usePageFavorites();
 
-  const sorted = [...rows].sort((a, b) => a.age - b.age);
-  const last = sorted.filter(row => row.scores?.[type]?.z != null).at(-1);
+  const refMeta = getReferenceMeta(reference);
+  const isFenton = reference === 'fenton2025';
+  const sorted = useMemo(() => [...rows].sort((a, b) => a.age - b.age), [rows]);
+  const lastAny = sorted.at(-1) || null;
+  const last = useMemo(() => sorted.filter(row => row.scores?.[type]?.z != null).at(-1) || null, [sorted, type]);
 
   const set = (key, value) => {
     setForm(f => ({ ...f, [key]: value }));
     setError('');
   };
 
+  // Group references cleanly for optgroups
+  const groupedReferences = useMemo(() => {
+    const groups = new Map();
+    for (const ref of ANTHRO_REFERENCES) {
+      if (!groups.has(ref.group)) groups.set(ref.group, []);
+      groups.get(ref.group).push(ref);
+    }
+    return Array.from(groups.entries());
+  }, []);
+
   // Preview dinâmico de IMC quando peso e altura são digitados
   const liveBmiPreview = useMemo(() => {
     if (form.measurement !== 'combined') return null;
     const h = Number(String(form.height).replace(',', '.'));
     const w = Number(String(form.weight).replace(',', '.'));
-    if (h > 30 && h < 250 && w > 0.5 && w < 300) {
-      const bmiVal = w / ((h / 100) ** 2);
-      return bmiVal.toFixed(2);
+    if (h > 30 && h < 250 && w > 0.3 && w < 250) {
+      return (w / ((h / 100) ** 2)).toFixed(2);
     }
     return null;
   }, [form.measurement, form.height, form.weight]);
 
-  async function submit(event) {
+  function handleReferenceChange(nextRefId) {
+    const meta = getReferenceMeta(nextRefId);
+    setReference(nextRefId);
+    setError('');
+    setAgeWindow('auto');
+
+    // Adjust sex if reference is sex-specific
+    let nextSex = form.sex;
+    if (!meta.sexes.includes(nextSex)) {
+      nextSex = meta.sexes[0];
+    }
+
+    // Adjust chart format defaults cleanly
+    if (nextRefId === 'cdc' && formatId === 'who-z') {
+      setFormatId('five-percent-centiles');
+    } else if (nextRefId === 'who' && formatId === 'five-percent-centiles') {
+      setFormatId('who-z');
+    }
+
+    // Adjust measurement & active tab
+    const supportsCombined = meta.measures.includes('weight') && meta.measures.includes('height');
+    const nextMeasurement = supportsCombined ? 'combined' : meta.measures[0];
+    const nextType = meta.measures.includes(type) ? type : meta.measures[0];
+
+    setForm(f => ({
+      ...f,
+      sex: nextSex,
+      measurement: nextMeasurement,
+    }));
+    setType(nextType);
+  }
+
+  function submit(event) {
     event.preventDefault();
     try {
+      const parseNum = val => {
+        const s = String(val ?? '').trim();
+        if (!s) return null;
+        if (!/^\d+(?:[.,]\d+)?$/.test(s)) return NaN;
+        return Number(s.replace(',', '.'));
+      };
+
       let birthDateToUse = form.birthDate;
-      if (ageMode === 'age') {
-        const y = parseInt(ageYears, 10);
-        const m = parseInt(ageMonths, 10);
-        if (isNaN(y) && isNaN(m)) {
-          throw new Error('Informe a idade do paciente (anos e/ou meses).');
+      let pmaWeeksDirect = null;
+
+      if (isFenton) {
+        const pw = parseInt(form.pmaWeeks, 10);
+        const pd = parseInt(form.pmaDays, 10) || 0;
+        if (!Number.isFinite(pw) || pw < 22 || pw > 50 || pd < 0 || pd > 6) {
+          throw new Error('Informe uma idade pós-menstrual válida entre 22 sem 3 d e 50 sem.');
         }
-        birthDateToUse = getBirthDateFromAge(ageYears, ageMonths, form.measureDate);
-        if (!birthDateToUse) {
-          throw new Error('Informe uma idade válida para o paciente.');
-        }
+        pmaWeeksDirect = pw + pd / 7;
+        birthDateToUse = form.measureDate;
       } else {
-        if (!birthDateToUse) throw new Error('Informe a data de nascimento do paciente.');
+        if (ageMode === 'age') {
+          const y = parseInt(ageYears, 10);
+          const m = parseInt(ageMonths, 10);
+          if (isNaN(y) && isNaN(m)) {
+            throw new Error('Informe a idade do paciente (anos e/ou meses).');
+          }
+          birthDateToUse = getBirthDateFromAge(ageYears, ageMonths, form.measureDate);
+          if (!birthDateToUse) throw new Error('Informe uma idade válida para o paciente.');
+        } else if (!birthDateToUse) {
+          throw new Error('Informe a data de nascimento do paciente.');
+        }
+        if (!form.measureDate) throw new Error('Informe a data da medição.');
+        if (form.measureDate < birthDateToUse) {
+          throw new Error('A data da medição deve ser igual ou posterior à data de nascimento.');
+        }
       }
 
-      if (!form.measureDate) throw new Error('Informe a data da medição.');
-      if (form.measureDate < birthDateToUse) throw new Error('A data da medição deve ser posterior à data de nascimento.');
-      if (rows.some(r => r.date === form.measureDate && (r.measurement || 'combined') === form.measurement)) {
-        throw new Error('Já existe uma medição nesta data. Remova a anterior para substituí-la.');
+      let height = null;
+      let weight = null;
+      let bmi = null;
+      let ofc = null;
+
+      if (form.measurement === 'combined') {
+        height = parseNum(form.height);
+        weight = parseNum(form.weight);
+        ofc = parseNum(form.ofc);
+        if (Number.isNaN(height) || Number.isNaN(weight) || Number.isNaN(ofc)) {
+          throw new Error('Verifique se os valores numéricos foram digitados corretamente.');
+        }
+        if (height == null && weight == null && ofc == null) {
+          throw new Error('Informe pelo menos peso, altura ou perímetro cefálico.');
+        }
+      } else {
+        const v = parseNum(form.value);
+        if (v == null || !Number.isFinite(v)) {
+          throw new Error(`Informe um valor válido para ${TYPES[form.measurement]?.label}.`);
+        }
+        if (form.measurement === 'height') height = v;
+        else if (form.measurement === 'weight') weight = v;
+        else if (form.measurement === 'bmi') bmi = v;
+        else if (form.measurement === 'ofc') ofc = v;
       }
-      setBusy(true);
-      const number = value => /^\d+(?:[.,]\d+)?$/.test(String(value).trim()) ? Number(String(value).trim().replace(',', '.')) : NaN;
-      const height = number(form.height), weight = number(form.weight);
-      if (form.measurement === 'combined' && (!Number.isFinite(height) || !Number.isFinite(weight))) {
-        throw new Error('Informe peso e altura válidos.');
-      }
-      const body = {
-        reference,
+
+      const result = evaluateAnthroVisit({
+        referenceId: reference,
         sex: form.sex,
         birthDate: birthDateToUse,
         measureDate: form.measureDate,
         gestationWeeks: form.gestationWeeks,
         gestationDays: form.gestationDays,
+        pmaWeeksDirect,
         measurement: form.measurement,
-        diagnosis: form.diagnosis,
-        ...(form.measurement === 'combined' ? { height, weight } : { value: number(form.value) }),
-        ...(form.boneAge ? { boneAge: number(form.boneAge), boneAgeType: form.boneAgeType } : {}),
-      };
-      const result = await request('/growth/measurements', { method: 'POST', body });
+        height,
+        weight,
+        bmi,
+        ofc,
+      });
+
       set('birthDate', birthDateToUse);
-      setType(form.measurement === 'combined' ? 'bmi' : form.measurement);
+      if (result.wflhSubType) {
+        setWflhVariant(result.wflhSubType);
+      }
+
+      // Select best active chart tab for what was just calculated
+      if (form.measurement === 'combined') {
+        if (result.scores.bmi?.z != null) setType('bmi');
+        else if (result.scores.wflh?.z != null) setType('wflh');
+        else if (result.scores.weight?.z != null) setType('weight');
+        else if (result.scores.height?.z != null) setType('height');
+        else if (result.scores.ofc?.z != null) setType('ofc');
+      } else if (result.scores[form.measurement]?.z != null) {
+        setType(form.measurement);
+      }
+
       setRows(previous => [...previous, result]);
       setError('');
       setResetPending(false);
     } catch (e) {
       setError(e.message);
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -528,27 +909,46 @@ export default function IMC() {
     setAgeMonths('');
     setError('');
     setResetPending(false);
+    setAgeWindow('auto');
   }
 
-  // Diagnóstico nutricional calculado da última medição
+  // Diagnóstico nutricional calculado da última medição na aba atual
   const diagnosisInfo = useMemo(() => {
     if (!last || !last.scores?.[type]) return null;
     return getNutritionalDiagnosis({
       type,
-      age: last.age,
+      age: isFenton ? null : last.age,
       z: last.scores[type].z,
       percentile: last.scores[type].percentile,
-      reference,
+      obesityMetrics: last.scores[type].obesityMetrics,
     });
-  }, [last, type, reference]);
+  }, [last, type, isFenton]);
+
+  // Cards de resumo de todos os indicadores da última consulta
+  const visitSummaryCards = useMemo(() => {
+    if (!lastAny) return [];
+    const order = ['bmi', 'height', 'weight', 'wflh', 'ofc'];
+    return order
+      .filter(k => lastAny.scores?.[k]?.z != null)
+      .map(k => ({
+        key: k,
+        label: k === 'wflh' ? (lastAny.wflhSubType === 'wfl' ? 'Peso/Comp.' : 'Peso/Est.') : TYPES[k].label,
+        value: k === 'wflh' ? lastAny.weight : lastAny[k],
+        unit: TYPES[k].unit,
+        score: lastAny.scores[k],
+      }));
+  }, [lastAny]);
+
+  const activeBmiMetrics = lastAny?.scores?.bmi?.obesityMetrics || null;
+  const supportsCombined = refMeta.measures.includes('weight') && refMeta.measures.includes('height');
 
   return (
     <div className="clinical-page growth-workspace">
       <PageHeader
         kind="calculator"
-        eyebrow="Acompanhamento do crescimento"
-        title="IMC e curvas de crescimento"
-        description="Avalie o estado nutricional infantil, calcule escore Z e acompanhe a evolução de estatura, peso e IMC com as curvas oficiais OMS e CDC."
+        eyebrow="Antropometria pediátrica local"
+        title="IMC e Curvas de Crescimento"
+        description="Cálculo instantâneo de IMC, escore Z, percentis, métricas estendidas de obesidade e curvas interativas com tabelas oficiais locais (OMS, CDC 2022, Fenton 2025 e 6 síndromes genéticas)."
       >
         <button
           className="growth-favorite"
@@ -561,241 +961,261 @@ export default function IMC() {
         </button>
       </PageHeader>
 
-      <div className="review-note mb-5 flex items-start gap-3 bg-sky-50/70 border border-sky-200 text-sky-900 rounded-xl p-3.5">
-            <ShieldCheck className="w-5 h-5 text-primary flex-shrink-0 mt-0.5" />
-            <p className="text-xs leading-relaxed">
-              Cálculos e percentis oficiais sincronizados via motor digital RCPCH (OMS 2006/2007 e CDC 2000).
-              Privacidade estrita: nenhuma informação identificável é enviada; medições mantidas apenas durante a sessão atual.
-            </p>
+      <div className="review-note mb-5 flex items-start gap-3 bg-emerald-50/70 border border-emerald-200 text-emerald-950 rounded-xl p-3.5">
+        <ShieldCheck className="w-5 h-5 text-emerald-600 flex-shrink-0 mt-0.5" />
+        <p className="text-xs leading-relaxed">
+          <strong>Motor antropométrico 100% local e offline:</strong> todos os escores Z, percentis e curvas são calculados diretamente no seu dispositivo com tabelas LMS oficiais (OMS 2006/2007 com correção SD23, CDC 2000/2022 Extended BMI-Z, Fenton 2025 e curvas de síndromes), sem dependência de APIs externas e com privacidade total.
+        </p>
+      </div>
+
+      <div className="growth-workbench">
+        {/* ── Painel de Entrada ────────────────────────────────────────── */}
+        <aside className="growth-entry clinical-card">
+          <div className="growth-panel-title">
+            <div>
+              <h2>Nova medição</h2>
+              <p className="text-xs text-muted-foreground mt-0.5">Parâmetros antropométricos</p>
+            </div>
+            <TrendingUp size={22} className="text-[#20A6A6]" />
           </div>
 
-          <div className="growth-workbench">
-            <aside className="growth-entry clinical-card">
-              <div className="growth-panel-title">
-                <div>
-                  <h2>Nova medição</h2>
-                  <p className="text-xs text-muted-foreground mt-0.5">Parâmetros antropométricos</p>
-                </div>
-                <TrendingUp size={22} className="text-[#20A6A6]" />
-              </div>
-
-              <form onSubmit={submit} noValidate>
-                <fieldset disabled={busy} className="space-y-4">
-                  <label className="field-label">
-                    Diagnóstico para curvas específicas
-                    <select
-                      value={form.diagnosis}
-                      disabled={rows.length > 0}
-                      onChange={e => {
-                        set('diagnosis', e.target.value);
-                        if (!specialistAllowed(reference, e.target.value)) {
-                          setReference('cdc');
-                        }
-                      }}
-                    >
-                      <option value="none">Sem diagnóstico específico informado</option>
-                      <option value="turner">Turner — diagnóstico confirmado</option>
-                      <option value="trisomy-21">Trissomia 21 — diagnóstico confirmado</option>
-                    </select>
-                  </label>
-
-                  <label className="field-label">
-                    Referência
-                    <select
-                      aria-label="Referência de crescimento"
-                      value={reference}
-                      disabled={rows.length > 0}
-                      onChange={e => {
-                        const ref = e.target.value;
-                        setReference(ref);
-                        setError('');
-                        if (ref === 'turner') {
-                          setForm(f => ({ ...f, sex: 'F', measurement: 'height' }));
-                          setType('height');
-                        }
-                      }}
-                    >
-                      {GROWTH_REFERENCES.map(([value, label]) => (
-                        <option key={value} value={value} disabled={!specialistAllowed(value, form.diagnosis)}>
-                          {label}
+          <form onSubmit={submit} noValidate>
+            <fieldset className="space-y-4">
+              <label className="field-label">
+                Referência de crescimento
+                <select
+                  aria-label="Referência de crescimento"
+                  value={reference}
+                  disabled={rows.length > 0}
+                  onChange={e => handleReferenceChange(e.target.value)}
+                >
+                  {groupedReferences.map(([group, items]) => (
+                    <optgroup key={group} label={group}>
+                      {items.map(item => (
+                        <option key={item.id} value={item.id}>
+                          {item.label}
                         </option>
                       ))}
-                    </select>
-                  </label>
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
 
-                  <div className="bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/90 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-[#164B73]">Idade do Paciente</span>
-                      <div className="inline-flex p-0.5 bg-slate-200/80 rounded-lg text-xs font-semibold">
-                        <button
-                          type="button"
-                          disabled={rows.length > 0}
-                          onClick={() => {
-                            setAgeMode('age');
-                            if (form.birthDate) {
-                              const a = getAgeFromBirthDate(form.birthDate, form.measureDate);
-                              if (a) {
-                                setAgeYears(String(a.years));
-                                setAgeMonths(String(a.months));
-                              }
-                            }
-                          }}
-                          className={`px-2.5 py-1 rounded-md transition-all ${
-                            ageMode === 'age'
-                              ? 'bg-white text-[#164B73] shadow-xs font-bold'
-                              : 'text-slate-500 hover:text-slate-800'
-                          }`}
-                        >
-                          Por Idade
-                        </button>
-                        <button
-                          type="button"
-                          disabled={rows.length > 0}
-                          onClick={() => {
-                            setAgeMode('birthDate');
-                            if ((ageYears || ageMonths) && !form.birthDate) {
-                              const b = getBirthDateFromAge(ageYears, ageMonths, form.measureDate);
-                              set('birthDate', b);
-                            }
-                          }}
-                          className={`px-2.5 py-1 rounded-md transition-all ${
-                            ageMode === 'birthDate'
-                              ? 'bg-white text-[#164B73] shadow-xs font-bold'
-                              : 'text-slate-500 hover:text-slate-800'
-                          }`}
-                        >
-                          Por Data de Nasc.
-                        </button>
-                      </div>
+              {/* Idade / Data de Nascimento ou IG Pós-Menstrual (Fenton) */}
+              {isFenton ? (
+                <div className="bg-sky-50/70 p-3.5 rounded-xl border border-sky-200 space-y-2.5">
+                  <span className="text-xs font-bold text-[#164B73] block">
+                    Idade Pós-Menstrual (22 sem 3 d a 50 sem)
+                  </span>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">
+                        Semanas
+                      </label>
+                      <input
+                        type="number"
+                        min="22"
+                        max="50"
+                        value={form.pmaWeeks}
+                        onChange={e => set('pmaWeeks', e.target.value)}
+                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
+                      />
                     </div>
+                    <div>
+                      <label className="text-[11px] font-medium text-slate-600 block mb-1">
+                        Dias (0 a 6)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="6"
+                        value={form.pmaDays}
+                        onChange={e => set('pmaDays', e.target.value)}
+                        className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/90 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#164B73]">Idade do Paciente</span>
+                    <div className="inline-flex p-0.5 bg-slate-200/80 rounded-lg text-xs font-semibold">
+                      <button
+                        type="button"
+                        disabled={rows.length > 0}
+                        onClick={() => {
+                          setAgeMode('age');
+                          if (form.birthDate) {
+                            const a = getAgeFromBirthDate(form.birthDate, form.measureDate);
+                            if (a) {
+                              setAgeYears(String(a.years));
+                              setAgeMonths(String(a.months));
+                            }
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-md transition-all ${
+                          ageMode === 'age'
+                            ? 'bg-white text-[#164B73] shadow-xs font-bold'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        Por Idade
+                      </button>
+                      <button
+                        type="button"
+                        disabled={rows.length > 0}
+                        onClick={() => {
+                          setAgeMode('birthDate');
+                          if ((ageYears || ageMonths) && !form.birthDate) {
+                            const b = getBirthDateFromAge(ageYears, ageMonths, form.measureDate);
+                            set('birthDate', b);
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-md transition-all ${
+                          ageMode === 'birthDate'
+                            ? 'bg-white text-[#164B73] shadow-xs font-bold'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        Por Data de Nasc.
+                      </button>
+                    </div>
+                  </div>
 
-                    {ageMode === 'age' ? (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="text-[11px] font-medium text-slate-500 block mb-1">
-                              Anos
-                            </label>
-                            <input
-                              type="number"
-                              min="0"
-                              max="20"
-                              placeholder="Ex.: 5"
-                              value={ageYears}
-                              disabled={rows.length > 0}
-                              onChange={e => {
-                                const y = e.target.value;
-                                setAgeYears(y);
-                                const b = getBirthDateFromAge(y, ageMonths, form.measureDate);
-                                set('birthDate', b);
-                              }}
-                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[11px] font-medium text-slate-500 block mb-1">
-                              Meses (0 a 11)
-                            </label>
-                            <input
-                              type="number"
-                              min="0"
-                              max="11"
-                              placeholder="Ex.: 4"
-                              value={ageMonths}
-                              disabled={rows.length > 0}
-                              onChange={e => {
-                                const m = e.target.value;
-                                setAgeMonths(m);
-                                const b = getBirthDateFromAge(ageYears, m, form.measureDate);
-                                set('birthDate', b);
-                              }}
-                              className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
-                            />
-                          </div>
-                        </div>
-                        {form.birthDate && (
-                          <p className="text-[11px] text-slate-500 flex items-center gap-1">
-                            <span>Data estimada de nascimento:</span>
-                            <strong className="text-slate-700">{displayDate(form.birthDate)}</strong>
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <div>
-                        <label className="field-label mb-1">
-                          Data de nascimento
+                  {ageMode === 'age' ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="text-[11px] font-medium text-slate-500 block mb-1">
+                            Anos
+                          </label>
                           <input
-                            type="date"
-                            value={form.birthDate}
-                            max={localDate()}
+                            type="number"
+                            min="0"
+                            max="21"
+                            placeholder="Ex.: 5"
+                            value={ageYears}
                             disabled={rows.length > 0}
                             onChange={e => {
-                              const b = e.target.value;
+                              const y = e.target.value;
+                              setAgeYears(y);
+                              const b = getBirthDateFromAge(y, ageMonths, form.measureDate);
                               set('birthDate', b);
-                              const a = getAgeFromBirthDate(b, form.measureDate);
-                              if (a) {
-                                setAgeYears(String(a.years));
-                                setAgeMonths(String(a.months));
-                              }
                             }}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
                           />
-                        </label>
-                        {form.birthDate && (
-                          <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
-                            <span>Idade calculada:</span>
-                            <strong className="text-slate-700">
-                              {(() => {
-                                const a = getAgeFromBirthDate(form.birthDate, form.measureDate);
-                                if (!a) return '—';
-                                return `${a.years} ${a.years === 1 ? 'ano' : 'anos'} e ${a.months} ${a.months === 1 ? 'mês' : 'meses'}`;
-                              })()}
-                            </strong>
-                          </p>
-                        )}
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-medium text-slate-500 block mb-1">
+                            Meses (0 a 11)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="11"
+                            placeholder="Ex.: 4"
+                            value={ageMonths}
+                            disabled={rows.length > 0}
+                            onChange={e => {
+                              const m = e.target.value;
+                              setAgeMonths(m);
+                              const b = getBirthDateFromAge(ageYears, m, form.measureDate);
+                              set('birthDate', b);
+                            }}
+                            className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
+                          />
+                        </div>
                       </div>
-                    )}
-
-                    <div className="pt-2 border-t border-slate-200/80">
-                      <label className="field-label">
-                        Data da medição
+                      {form.birthDate && (
+                        <p className="text-[11px] text-slate-500 flex items-center gap-1">
+                          <span>Nascimento estimado:</span>
+                          <strong className="text-slate-700">{displayDate(form.birthDate)}</strong>
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="field-label mb-1">
+                        Data de nascimento
                         <input
                           type="date"
-                          value={form.measureDate}
+                          value={form.birthDate}
                           max={localDate()}
+                          disabled={rows.length > 0}
                           onChange={e => {
-                            const mDate = e.target.value;
-                            set('measureDate', mDate);
-                            if (ageMode === 'age' && (ageYears || ageMonths)) {
-                              const b = getBirthDateFromAge(ageYears, ageMonths, mDate);
-                              set('birthDate', b);
+                            const b = e.target.value;
+                            set('birthDate', b);
+                            const a = getAgeFromBirthDate(b, form.measureDate);
+                            if (a) {
+                              setAgeYears(String(a.years));
+                              setAgeMonths(String(a.months));
                             }
                           }}
                         />
                       </label>
+                      {form.birthDate && (
+                        <p className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
+                          <span>Idade cronológica:</span>
+                          <strong className="text-slate-700">
+                            {(() => {
+                              const a = getAgeFromBirthDate(form.birthDate, form.measureDate);
+                              if (!a) return '—';
+                              return `${a.years} ${a.years === 1 ? 'ano' : 'anos'} e ${a.months} ${a.months === 1 ? 'mês' : 'meses'}`;
+                            })()}
+                          </strong>
+                        </p>
+                      )}
                     </div>
-                  </div>
-
-                  <label className="field-label">
-                    Sexo da referência
-                    <select
-                      value={form.sex}
-                      disabled={rows.length > 0}
-                      onChange={e => set('sex', e.target.value)}
-                    >
-                      <option value="M" disabled={reference === 'turner'}>Masculino</option>
-                      <option value="F">Feminino</option>
-                    </select>
-                  </label>
-
-                  {rows.length > 0 && (
-                    <p className="text-xs text-muted-foreground bg-slate-50 p-2 rounded border border-slate-200">
-                      Referência, nascimento e sexo fixados para não misturar curvas. Use “Novo acompanhamento” para trocar de paciente.
-                    </p>
                   )}
 
-                  <div className="growth-form-pair">
+                  <div className="pt-2 border-t border-slate-200/80">
                     <label className="field-label">
-                      Gestação (semanas)
+                      Data da medição
+                      <input
+                        type="date"
+                        value={form.measureDate}
+                        max={localDate()}
+                        onChange={e => {
+                          const mDate = e.target.value;
+                          set('measureDate', mDate);
+                          if (ageMode === 'age' && (ageYears || ageMonths)) {
+                            const b = getBirthDateFromAge(ageYears, ageMonths, mDate);
+                            set('birthDate', b);
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              <label className="field-label">
+                Sexo biológico
+                <select
+                  value={form.sex}
+                  disabled={rows.length > 0 || refMeta.sexes.length === 1}
+                  onChange={e => set('sex', e.target.value)}
+                >
+                  <option value="M" disabled={!refMeta.sexes.includes('M')}>Masculino</option>
+                  <option value="F" disabled={!refMeta.sexes.includes('F')}>Feminino</option>
+                </select>
+              </label>
+
+              {rows.length > 0 && (
+                <p className="text-xs text-muted-foreground bg-slate-50 p-2 rounded border border-slate-200">
+                  Referência, nascimento e sexo fixados na sessão. Use “Novo acompanhamento” para trocar de paciente.
+                </p>
+              )}
+
+              {!isFenton && (
+                <details className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                  <summary className="text-xs font-semibold text-primary cursor-pointer hover:underline">
+                    Prematuridade / Idade corrigida (opcional · IG atual: {form.gestationWeeks}s {form.gestationDays}d)
+                  </summary>
+                  <div className="growth-form-pair mt-2.5 pt-2 border-t border-slate-200">
+                    <label className="field-label">
+                      IG ao nascer (sem)
                       <input
                         type="number"
                         min="22"
@@ -806,7 +1226,7 @@ export default function IMC() {
                       />
                     </label>
                     <label className="field-label">
-                      Dias adicionais
+                      Dias (0–6)
                       <input
                         type="number"
                         min="0"
@@ -817,423 +1237,556 @@ export default function IMC() {
                       />
                     </label>
                   </div>
+                  <p className="text-[11px] text-slate-500 mt-2">
+                    Se IG &lt; 37 semanas e idade &lt; 24 meses, o cálculo ajusta automaticamente para a idade corrigida (40 semanas).
+                  </p>
+                </details>
+              )}
 
-                  <label className="field-label">
-                    Tipo de medição
-                    <select
-                      value={form.measurement}
-                      onChange={e => {
-                        set('measurement', e.target.value);
-                        setType(e.target.value === 'combined' ? 'bmi' : e.target.value);
-                      }}
-                    >
-                      <option value="combined" disabled={reference === 'turner'}>Peso + altura → IMC calculado</option>
-                      {Object.entries(TYPES).map(([key, item]) => (
-                        <option key={key} value={key} disabled={reference === 'turner' && key !== 'height'}>
-                          {item.label} ({item.unit})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+              <label className="field-label">
+                Modo de entrada
+                <select
+                  value={form.measurement}
+                  onChange={e => {
+                    set('measurement', e.target.value);
+                    if (e.target.value !== 'combined' && refMeta.measures.includes(e.target.value)) {
+                      setType(e.target.value);
+                    }
+                  }}
+                >
+                  {supportsCombined && (
+                    <option value="combined">
+                      Consulta completa (Peso + Altura{refMeta.measures.includes('ofc') ? ' + PC' : ''} → IMC)
+                    </option>
+                  )}
+                  {refMeta.measures
+                    .filter(k => k !== 'wflh')
+                    .map(key => (
+                      <option key={key} value={key}>
+                        Apenas {TYPES[key].label} ({TYPES[key].unit})
+                      </option>
+                    ))}
+                </select>
+              </label>
 
-                  {form.measurement === 'combined' ? (
-                    <div>
-                      <div className="growth-form-pair">
-                        <label className="field-label">
-                          Altura (cm)
-                          <input
-                            inputMode="decimal"
-                            placeholder="Ex.: 120"
-                            value={form.height}
-                            onChange={e => set('height', e.target.value)}
-                          />
-                        </label>
-                        <label className="field-label">
-                          Peso (kg)
-                          <input
-                            inputMode="decimal"
-                            placeholder="Ex.: 25,5"
-                            value={form.weight}
-                            onChange={e => set('weight', e.target.value)}
-                          />
-                        </label>
-                      </div>
-                      {liveBmiPreview && (
-                        <div className="mt-2 text-xs font-medium text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200 flex items-center justify-between">
-                          <span>IMC instantâneo:</span>
-                          <span className="font-bold">{liveBmiPreview} kg/m²</span>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
+              {form.measurement === 'combined' ? (
+                <div className="space-y-3">
+                  <div className="growth-form-pair">
                     <label className="field-label">
-                      Valor ({TYPES[form.measurement]?.unit})
+                      Altura / Comp. (cm)
                       <input
                         inputMode="decimal"
-                        value={form.value}
-                        onChange={e => set('value', e.target.value)}
+                        placeholder="Ex.: 112,5"
+                        value={form.height}
+                        onChange={e => set('height', e.target.value)}
+                      />
+                    </label>
+                    <label className="field-label">
+                      Peso (kg)
+                      <input
+                        inputMode="decimal"
+                        placeholder="Ex.: 20,4"
+                        value={form.weight}
+                        onChange={e => set('weight', e.target.value)}
+                      />
+                    </label>
+                  </div>
+
+                  {refMeta.measures.includes('ofc') && (
+                    <label className="field-label">
+                      Perímetro cefálico (cm · opcional)
+                      <input
+                        inputMode="decimal"
+                        placeholder="Ex.: 46,5"
+                        value={form.ofc}
+                        onChange={e => set('ofc', e.target.value)}
                       />
                     </label>
                   )}
 
-                  <details className="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                    <summary className="text-sm font-semibold text-primary cursor-pointer hover:underline">
-                      Idade óssea (opcional)
-                    </summary>
-                    <div className="space-y-3 mt-3 pt-2 border-t border-slate-200">
-                      <label className="field-label">
-                        Idade óssea (anos)
-                        <input
-                          inputMode="decimal"
-                          value={form.boneAge}
-                          onChange={e => set('boneAge', e.target.value)}
-                        />
-                      </label>
-                      <label className="field-label">
-                        Método da idade óssea
-                        <select
-                          value={form.boneAgeType}
-                          onChange={e => set('boneAgeType', e.target.value)}
-                        >
-                          <option value="">Selecione</option>
-                          {BONE_AGE_METHODS.map(([value, label]) => (
-                            <option key={value} value={value}>{label}</option>
-                          ))}
-                        </select>
-                      </label>
+                  {liveBmiPreview && refMeta.measures.includes('bmi') && (
+                    <div className="text-xs font-medium text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200 flex items-center justify-between">
+                      <span>IMC instantâneo:</span>
+                      <span className="font-bold">{liveBmiPreview.replace('.', ',')} kg/m²</span>
                     </div>
-                  </details>
-
-                  <p className="text-xs text-muted-foreground leading-relaxed">
-                    Comprimento deitado recomendado antes de 2 anos e estatura em pé a partir de 2 anos.
-                  </p>
-
-                  {error && (
-                    <p role="alert" className="text-sm font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg p-3">
-                      {error}
-                    </p>
                   )}
-
-                  <button className="growth-primary" type="submit">
-                    <Plus size={17} />
-                    {busy ? 'Calculando…' : 'Calcular e adicionar ao gráfico'}
-                  </button>
-
-                  <button className="growth-reset" type="button" onClick={reset}>
-                    <RotateCcw size={15} />
-                    {resetPending ? 'Confirmar: apagar medições' : 'Novo acompanhamento'}
-                  </button>
-
-                  {resetPending && (
-                    <button
-                      type="button"
-                      className="text-sm text-primary font-semibold hover:underline block text-center w-full"
-                      onClick={() => setResetPending(false)}
-                    >
-                      Cancelar limpeza
-                    </button>
-                  )}
-                </fieldset>
-              </form>
-
-              <div className="growth-help">
-                <strong>Outras avaliações e calculadoras</strong>
-                <Link to="/alvo-parental">Altura-alvo parental →</Link>
-                <Link to="/perimetro-cefalico">Perímetro cefálico →</Link>
-                <Link to="/sinais-vitais">Sinais vitais pediátricos →</Link>
-                <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
-                  OMS/WHO é a referência padrão adotada pelo Ministério da Saúde e SBP no Brasil. CDC recomendada para acompanhamento longitudinal a partir de 2 anos.
-                </p>
-              </div>
-            </aside>
-
-            <section className="growth-chart-panel clinical-card">
-              <div className="growth-chart-tabs" aria-label="Medida do gráfico">
-                {Object.entries(TYPES).map(([key, item]) => (
-                  <button
-                    key={key}
-                    disabled={reference === 'turner' && key !== 'height'}
-                    aria-pressed={type === key}
-                    onClick={() => setType(key)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="growth-chart-heading">
-                <div>
-                  <p className="eyebrow">{referenceLabel(reference)} · {form.sex === 'M' ? 'Masculino' : 'Feminino'}</p>
-                  <h2>{TYPES[type].label} por idade</h2>
                 </div>
-                <span className="growth-session-count">{rows.length} medições</span>
-              </div>
-
-              <div className="growth-form-pair mb-4">
+              ) : (
                 <label className="field-label">
-                  Formato das curvas
-                  <select
-                    value={formatChoice}
-                    onChange={e => {
-                      setFormatChoice(e.target.value);
-                      setIsSds(false);
-                    }}
-                  >
-                    {GROWTH_FORMATS.map(([value, label]) => (
-                      <option key={value} value={value}>{label}</option>
-                    ))}
-                  </select>
+                  Valor ({TYPES[form.measurement]?.unit})
+                  <input
+                    inputMode="decimal"
+                    placeholder="Digite a medida"
+                    value={form.value}
+                    onChange={e => set('value', e.target.value)}
+                  />
                 </label>
+              )}
 
-                {formatChoice === 'custom' && (
-                  <label className="field-label">
-                    Unidade dos valores
-                    <select
-                      value={isSds ? 'z' : 'p'}
-                      onChange={e => {
-                        setIsSds(e.target.value === 'z');
-                        const v = e.target.value === 'z' ? '-3;-2;-1;0;1;2;3' : '3;10;25;50;75;90;97';
-                        setCustom(v);
-                        setCustomInput(v);
-                      }}
-                    >
-                      <option value="p">Percentis</option>
-                      <option value="z">Escore Z / SDS</option>
-                    </select>
-                  </label>
-                )}
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Comprimento deitado recomendado antes de 2 anos e estatura em pé a partir de 2 anos (transição automática de 0,7 cm na OMS).
+              </p>
+
+              {error && (
+                <p role="alert" className="text-sm font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg p-3">
+                  {error}
+                </p>
+              )}
+
+              <button className="growth-primary" type="submit">
+                <Plus size={17} />
+                Calcular e plotar na curva
+              </button>
+
+              <button className="growth-reset" type="button" onClick={reset}>
+                <RotateCcw size={15} />
+                {resetPending ? 'Confirmar: apagar medições' : 'Novo acompanhamento'}
+              </button>
+
+              {resetPending && (
+                <button
+                  type="button"
+                  className="text-sm text-primary font-semibold hover:underline block text-center w-full"
+                  onClick={() => setResetPending(false)}
+                >
+                  Cancelar limpeza
+                </button>
+              )}
+            </fieldset>
+          </form>
+
+          <div className="growth-help">
+            <strong>Ferramentas relacionadas</strong>
+            <Link to="/alvo-parental">Altura-alvo parental →</Link>
+            <Link to="/perimetro-cefalico">Perímetro cefálico rápido →</Link>
+            <Link to="/idade-gestacional-corrigida">Idade gestacional corrigida →</Link>
+            <Link to="/pressao-arterial">Pressão arterial pediátrica →</Link>
+          </div>
+        </aside>
+
+        {/* ── Painel de Resultados e Curvas Interativas ────────────────── */}
+        <section className="growth-chart-panel clinical-card">
+          {/* Cards de todos os índices da última medição (estilo AnthroCalc) */}
+          {visitSummaryCards.length > 0 && (
+            <div className="mb-5 space-y-2.5">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="text-xs font-bold text-[#164B73] uppercase tracking-wider flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-teal-600" />
+                  Resultados da última consulta · {formatAgeYearsMonths(lastAny)}
+                  {lastAny.ageInfo?.usedCorrectedAge && !isFenton && (
+                    <span className="ml-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-bold">
+                      Idade corrigida
+                    </span>
+                  )}
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Clique em um indicador para alternar o gráfico
+                </span>
               </div>
 
-              {formatChoice === 'custom' && (
-                <div className="flex gap-2 mb-4">
-                  <label className="field-label flex-1">
-                    Valores separados por ;
-                    <input value={customInput} onChange={e => setCustomInput(e.target.value)} />
-                  </label>
-                  <button className="filter-toggle self-end" onClick={() => setCustom(customInput)}>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                {visitSummaryCards.map(card => {
+                  const isActive = type === card.key;
+                  const z = card.score.z;
+                  const zTone =
+                    z == null
+                      ? 'text-slate-600'
+                      : Math.abs(z) > 3
+                        ? 'text-rose-700'
+                        : Math.abs(z) > 2
+                          ? 'text-amber-700'
+                          : 'text-emerald-700';
+                  return (
+                    <button
+                      key={card.key}
+                      type="button"
+                      onClick={() => setType(card.key)}
+                      className={`text-left p-3 rounded-xl border transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-sky-50/90 border-[#20A6A6] ring-1 ring-[#20A6A6]/40 shadow-xs'
+                          : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <span className="text-[11px] font-bold text-slate-500 block truncate">
+                        {card.label}
+                      </span>
+                      <span className="text-base font-extrabold text-slate-900 block mt-0.5">
+                        {formatNum(card.value)} <small className="font-semibold text-slate-500">{card.unit}</small>
+                      </span>
+                      <div className="mt-1 flex items-center justify-between text-[11px] font-bold">
+                        <span className="text-[#164B73]">{formatPct(card.score.percentile)}</span>
+                        <span className={zTone}>{formatZ(z)}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Abas das Curvas */}
+          <div className="growth-chart-tabs" aria-label="Medida do gráfico">
+            {refMeta.measures.map(key => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={type === key}
+                onClick={() => setType(key)}
+              >
+                {TYPES[key].label}
+              </button>
+            ))}
+          </div>
+
+          <div className="growth-chart-heading">
+            <div>
+              <p className="eyebrow">
+                {refMeta.shortLabel} · {form.sex === 'M' ? 'Masculino' : 'Feminino'}
+              </p>
+              <h2>
+                {type === 'wflh'
+                  ? (wflhVariant === 'wfl' ? 'Peso para comprimento (< 2 anos)' : 'Peso para estatura (2–5 anos)')
+                  : `${TYPES[type].label} por ${isFenton ? 'idade pós-menstrual' : 'idade'}`}
+              </h2>
+            </div>
+            <span className="growth-session-count">{rows.length} {rows.length === 1 ? 'medição' : 'medições'}</span>
+          </div>
+
+          {/* Controles de Ajuste de Curvas e Faixa Etária */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+            <label className="field-label">
+              Formato das curvas
+              <select
+                value={formatId}
+                onChange={e => {
+                  setFormatId(e.target.value);
+                  if (e.target.value !== 'custom') setCustomIsSds(false);
+                }}
+              >
+                {ANTHRO_CHART_FORMATS.map(f => (
+                  <option
+                    key={f.id}
+                    value={f.id}
+                    disabled={f.id === 'cdc-obesity-extended' && type !== 'bmi'}
+                  >
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {type === 'wflh' ? (
+              <label className="field-label">
+                Subcurva Peso/Estatura
+                <select value={wflhVariant} onChange={e => setWflhVariant(e.target.value)}>
+                  <option value="wfl">Peso para comprimento (&lt; 2 anos · deitado)</option>
+                  {(reference === 'who' || reference === 'cdc') && (
+                    <option value="wfh">Peso para estatura (2–5 anos · em pé)</option>
+                  )}
+                </select>
+              </label>
+            ) : !isFenton && !(type === 'ofc' && (reference === 'who' || reference === 'cdc')) ? (
+              <label className="field-label">
+                Recorte de idade no gráfico
+                <select value={ageWindow} onChange={e => setAgeWindow(e.target.value)}>
+                  {AGE_WINDOWS.map(w => (
+                    <option key={w.id} value={w.id}>
+                      {w.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <div className="flex items-end pb-1">
+                <span className="text-xs text-slate-500 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 w-full">
+                  {isFenton
+                    ? 'Faixa fixa: 22 sem 3 d a 50 semanas pós-menstruais'
+                    : `Faixa oficial da curva: 0 a ${reference === 'who' ? '5' : '3'} anos`}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {formatId === 'custom' && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <label className="field-label">
+                Unidade
+                <select
+                  value={customIsSds ? 'z' : 'p'}
+                  onChange={e => {
+                    const isZ = e.target.value === 'z';
+                    setCustomIsSds(isZ);
+                    const def = isZ ? '-3;-2;-1;0;1;2;3' : '3;10;25;50;75;90;97';
+                    setCustom(def);
+                    setCustomInput(def);
+                  }}
+                >
+                  <option value="p">Percentis (0,1–99,9)</option>
+                  <option value="z">Escore Z (-4 a +4)</option>
+                </select>
+              </label>
+              <label className="field-label sm:col-span-2">
+                Valores separados por ponto e vírgula (;)
+                <div className="flex gap-2">
+                  <input value={customInput} onChange={e => setCustomInput(e.target.value)} />
+                  <button type="button" className="filter-toggle shrink-0" onClick={() => setCustom(customInput)}>
                     Aplicar
                   </button>
                 </div>
-              )}
+              </label>
+            </div>
+          )}
 
-              <div className="growth-chart-controls">
-                <button aria-pressed={mode === 'centiles'} onClick={() => setMode('centiles')}>
-                  Percentis
-                </button>
-                <button aria-pressed={mode === 'z'} onClick={() => setMode('z')}>
-                  Escore Z / SDS
-                </button>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={monochrome}
-                    onChange={e => setMonochrome(e.target.checked)}
-                  />
-                  Monocromático
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={zoom}
-                    onChange={e => setZoom(e.target.checked)}
-                  />
-                  Aproximar medições
-                </label>
-              </div>
-
-              <GrowthPlot
-                diagnosis={form.diagnosis}
-                formatChoice={formatChoice}
-                custom={custom}
-                isSds={isSds}
-                reference={reference}
-                rows={sorted}
-                type={type}
-                sex={form.sex}
-                mode={mode}
-                zoom={zoom}
-                monochrome={monochrome}
+          <div className="growth-chart-controls">
+            <button type="button" aria-pressed={mode === 'centiles'} onClick={() => setMode('centiles')}>
+              Curvas de referência
+            </button>
+            <button type="button" aria-pressed={mode === 'z'} onClick={() => setMode('z')}>
+              Evolução em Escore Z
+            </button>
+            <label>
+              <input
+                type="checkbox"
+                checked={monochrome}
+                onChange={e => setMonochrome(e.target.checked)}
               />
-
-              {!last && (
-                <p className="growth-empty">
-                  Adicione uma medição no formulário ao lado para plotar o ponto e visualizar o laudo nutricional.
-                </p>
-              )}
-
-              {last && (
-                <div className="space-y-3 mt-4">
-                  <div className="growth-summary" role="status">
-                    <div>
-                      <small>Última medição · {displayDate(last.date)}</small>
-                      <strong>{format(last[type])} {TYPES[type].unit}</strong>
-                    </div>
-                    <div>
-                      <small>Percentil</small>
-                      <strong>{last.scores[type]?.percentile == null ? '—' : `P${format(last.scores[type].percentile)}`}</strong>
-                    </div>
-                    <div>
-                      <small>Escore Z</small>
-                      <strong>{format(last.scores[type]?.z)}</strong>
-                    </div>
-                  </div>
-
-                  {diagnosisInfo && (
-                    <div className="p-4 rounded-xl border bg-card shadow-sm space-y-2">
-                      <div className="flex items-center justify-between flex-wrap gap-2">
-                        <div className="flex items-center gap-2">
-                          <Activity className="w-4 h-4 text-primary" />
-                          <span className="text-xs font-bold text-foreground uppercase tracking-wide">
-                            Classificação Nutricional Pediátrica
-                          </span>
-                        </div>
-                        <span className={`text-xs font-bold px-3 py-1 rounded-full border ${diagnosisInfo.badge}`}>
-                          {diagnosisInfo.label}
-                        </span>
-                      </div>
-                      <p className="text-xs text-muted-foreground leading-relaxed">
-                        <strong className="text-foreground">Conduta recomendada: </strong>
-                        {diagnosisInfo.conduta}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <p className="text-xs text-muted-foreground mt-4 leading-relaxed">
-                Percentis e escore Z calculados para a idade decimal e corrigida segundo a referência selecionada ({referenceLabel(reference)}).
-              </p>
-            </section>
+              Monocromático
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={zoom}
+                onChange={e => setZoom(e.target.checked)}
+              />
+              Aproximar medições
+            </label>
           </div>
 
-          <section className="clinical-card mt-6">
-            <div className="growth-panel-title">
-              <div>
-                <h2>Medições do acompanhamento</h2>
-                <span className="text-xs text-muted-foreground">Histórico da sessão atual</span>
-              </div>
-              <span className="text-xs font-medium text-muted-foreground bg-slate-100 px-2.5 py-1 rounded-full">
-                {rows.length} {rows.length === 1 ? 'registro' : 'registros'}
-              </span>
-            </div>
+          <GrowthPlot
+            reference={reference}
+            sex={form.sex}
+            type={type}
+            rows={sorted}
+            formatId={formatId}
+            custom={custom}
+            customIsSds={customIsSds}
+            mode={mode}
+            zoom={zoom}
+            monochrome={monochrome}
+            ageWindow={ageWindow}
+            wflhVariant={wflhVariant}
+          />
 
-            {rows.length ? (
-              <div className="growth-table-scroll">
-                <table className="growth-table">
-                  <caption className="sr-only">Valores e percentis de {TYPES[type].label} por data</caption>
-                  <thead>
-                    <tr>
-                      <th>Data</th>
-                      <th>Idade</th>
-                      <th>Altura (cm)</th>
-                      <th>Peso (kg)</th>
-                      <th>IMC (kg/m²)</th>
-                      <th>PC (cm)</th>
-                      <th>Percentil · {TYPES[type].label}</th>
-                      <th>Z</th>
-                      <th>Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sorted.map(row => (
-                      <tr key={row.date + (row.measurement || 'combined')}>
-                        <td>{displayDate(row.date)}</td>
-                        <td>
-                          <span className="font-semibold text-slate-800 block text-xs whitespace-nowrap">
-                            {formatAgeYearsMonths(row)}
-                          </span>
-                          <span className="text-[10px] text-muted-foreground block">
-                            {format(row.age)} anos
-                          </span>
-                        </td>
-                        <td>{format(row.height)}</td>
-                        <td>{format(row.weight)}</td>
-                        <td>{format(row.bmi)}</td>
-                        <td>{format(row.ofc)}</td>
-                        <td>
-                          {row.scores?.[type]?.percentile == null
-                            ? '—'
-                            : `P${format(row.scores[type].percentile)}`}
-                        </td>
-                        <td>{format(row.scores?.[type]?.z)}</td>
-                        <td>
-                          <button
-                            className="icon-action text-red-500 hover:text-red-700 hover:bg-red-50"
-                            aria-label={`Remover medição de ${displayDate(row.date)}${row.measurement && row.measurement !== 'combined' ? ' · ' + TYPES[row.measurement].label : ''}`}
-                            disabled={busy}
-                            onClick={() => {
-                              setRows(previous => previous.filter(r => r !== row));
-                              setResetPending(false);
-                            }}
-                          >
-                            <Trash2 size={16} />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="text-sm text-muted-foreground py-4 text-center">
-                Nenhuma medição adicionada ainda. Preencha os dados e clique em Calcular.
-              </p>
-            )}
-          </section>
+          {!last && (
+            <p className="growth-empty">
+              Preencha os dados antropométricos ao lado e clique em <strong>Calcular e plotar na curva</strong> para ver o percentil, o escore Z e o laudo nutricional.
+            </p>
+          )}
 
-          {/* Guia de Referência Rápida OMS / SISVAN */}
-          <section className="clinical-card mt-6 bg-slate-50/70">
-            <h3 className="text-sm font-bold text-primary mb-3 flex items-center gap-2">
-              <Info className="w-4 h-4 text-primary" />
-              Tabela de Referência Rápida: Critérios de Classificação do IMC (OMS / Ministério da Saúde)
-            </h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-                <p className="font-bold text-foreground">Crianças de 0 a 5 anos</p>
-                <div className="space-y-1 text-muted-foreground">
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>Escore Z &lt; -3</span><strong className="text-rose-600">Magreza acentuada</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-3 ≤ Z &lt; -2</span><strong className="text-amber-600">Magreza</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-2 ≤ Z ≤ +1</span><strong className="text-emerald-600">Eutrofia</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+1 &lt; Z ≤ +2</span><strong className="text-amber-600">Risco de sobrepeso</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+2 &lt; Z ≤ +3</span><strong className="text-orange-600">Sobrepeso</strong></div>
-                  <div className="flex justify-between py-0.5"><span>Escore Z &gt; +3</span><strong className="text-rose-600">Obesidade</strong></div>
+          {/* Laudo Clínico + Métricas Estendidas de Obesidade */}
+          {last && (
+            <div className="space-y-3 mt-4">
+              {diagnosisInfo && (
+                <div className="p-4 rounded-xl border bg-card shadow-sm space-y-2">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-primary" />
+                      <span className="text-xs font-bold text-foreground uppercase tracking-wide">
+                        Classificação Nutricional · {TYPES[type].label}
+                      </span>
+                    </div>
+                    <span className={`text-xs font-bold px-3 py-1 rounded-full border ${diagnosisInfo.badge}`}>
+                      {diagnosisInfo.label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    <strong className="text-foreground">Conduta recomendada: </strong>
+                    {diagnosisInfo.conduta}
+                  </p>
                 </div>
-              </div>
-              <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-                <p className="font-bold text-foreground">Crianças e Adolescentes de 5 a 19 anos</p>
-                <div className="space-y-1 text-muted-foreground">
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>Escore Z &lt; -3</span><strong className="text-rose-600">Magreza acentuada</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-3 ≤ Z &lt; -2</span><strong className="text-amber-600">Magreza</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-2 ≤ Z ≤ +1</span><strong className="text-emerald-600">Eutrofia</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+1 &lt; Z ≤ +2</span><strong className="text-orange-600">Sobrepeso</strong></div>
-                  <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+2 &lt; Z ≤ +3</span><strong className="text-rose-600">Obesidade</strong></div>
-                  <div className="flex justify-between py-0.5"><span>Escore Z &gt; +3</span><strong className="text-rose-700">Obesidade grave</strong></div>
-                </div>
-              </div>
-            </div>
-          </section>
+              )}
 
-      <footer className="growth-sources">
-        <strong>Referência e método de cálculo</strong>
-        <p>
-          Cálculos integrados aos padrões internacionais via{' '}
-          <a href="https://growth.rcpch.ac.uk/integrator/making-api-calls/" target="_blank" rel="noreferrer">
-            RCPCH Digital Growth Charts
-          </a>. A referência OMS utiliza as curvas Multicentre Growth Reference Study (2006) e WHO Reference 2007 conforme a idade.
-        </p>
-        <p>
-          As versões e respostas completas são mantidas durante a sessão. A integração não implica certificação individual pelo RCPCH.
-        </p>
-        {last && (
-          <details>
-            <summary className="text-xs text-primary font-medium cursor-pointer">
-              Ver proveniência e detalhes da última medição
-            </summary>
-            <pre className="text-xs whitespace-pre-wrap break-all mt-2 p-3 bg-white rounded border border-slate-200">
-              {JSON.stringify(Object.values(last.raw || {})[0]?.provenance, null, 2)}
-            </pre>
-          </details>
+              {/* Métricas Estendidas de IMC (AnthroCalc / CDC 2022 / Freedman 2020 / WHO SD23) */}
+              {activeBmiMetrics && (type === 'bmi' || activeBmiMetrics.pctP95 >= 95 || activeBmiMetrics.pctMedian < 85) && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/75 space-y-2.5">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <Scale className="w-4 h-4 text-[#164B73]" />
+                      <span className="text-xs font-bold text-[#164B73] uppercase tracking-wide">
+                        Métricas Estendidas de IMC e Obesidade
+                      </span>
+                    </div>
+                    {activeBmiMetrics.cdcExtendedZ != null && (
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        CDC 2022 Extended BMI-Z ativo
+                      </span>
+                    )}
+                    {activeBmiMetrics.sd23Applied && (
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200">
+                        Correção OMS SD23 (|Z| &gt; 3)
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                    <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                      <span className="text-[11px] text-slate-500 block">IMC Mediano (P50)</span>
+                      <strong className="text-sm text-slate-900">{formatNum(activeBmiMetrics.medianBmi)} kg/m²</strong>
+                    </div>
+                    <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                      <span className="text-[11px] text-slate-500 block">% da Mediana (%mBMI)</span>
+                      <strong className="text-sm text-slate-900">{formatNum(activeBmiMetrics.pctMedian, 1)}%</strong>
+                    </div>
+                    <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                      <span className="text-[11px] text-slate-500 block">% do P95 (Obesidade)</span>
+                      <strong className={`text-sm ${activeBmiMetrics.pctP95 >= 120 ? 'text-rose-700' : activeBmiMetrics.pctP95 >= 100 ? 'text-orange-700' : 'text-slate-900'}`}>
+                        {activeBmiMetrics.pctP95 != null ? `${formatNum(activeBmiMetrics.pctP95, 1)}%` : '—'}
+                      </strong>
+                      {activeBmiMetrics.p95Bmi != null && (
+                        <span className="text-[10px] text-slate-400 block">P95 = {formatNum(activeBmiMetrics.p95Bmi)}</span>
+                      )}
+                    </div>
+                    <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                      <span className="text-[11px] text-slate-500 block">
+                        {activeBmiMetrics.modifiedZ != null ? 'IMC-Z Modificado (CDC)' : `Dist. da mediana (ln)`}
+                      </span>
+                      <strong className="text-sm text-slate-900">
+                        {activeBmiMetrics.modifiedZ != null
+                          ? formatZ(activeBmiMetrics.modifiedZ)
+                          : `${activeBmiMetrics.pctDistMedian > 0 ? '+' : ''}${formatNum(activeBmiMetrics.pctDistMedian, 1)}%`}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* ── Tabela Longitudinal da Sessão ──────────────────────────────── */}
+      <section className="clinical-card mt-6">
+        <div className="growth-panel-title">
+          <div>
+            <h2>Medições do acompanhamento</h2>
+            <span className="text-xs text-muted-foreground">Histórico longitudinal mantido apenas nesta sessão</span>
+          </div>
+          <span className="text-xs font-medium text-muted-foreground bg-slate-100 px-2.5 py-1 rounded-full">
+            {rows.length} {rows.length === 1 ? 'registro' : 'registros'}
+          </span>
+        </div>
+
+        {rows.length ? (
+          <div className="growth-table-scroll">
+            <table className="growth-table">
+              <caption className="sr-only">Valores, percentis e escore Z de {TYPES[type].label}</caption>
+              <thead>
+                <tr>
+                  <th>Data</th>
+                  <th>{isFenton ? 'IG Pós-Menstrual' : 'Idade'}</th>
+                  <th>Altura (cm)</th>
+                  <th>Peso (kg)</th>
+                  <th>IMC (kg/m²)</th>
+                  <th>PC (cm)</th>
+                  <th>Percentil · {TYPES[type].label}</th>
+                  <th>Escore Z</th>
+                  <th>Ações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.map(row => (
+                  <tr key={row.id}>
+                    <td>{displayDate(row.date)}</td>
+                    <td>
+                      <span className="font-semibold text-slate-800 block text-xs whitespace-nowrap">
+                        {formatAgeYearsMonths(row)}
+                      </span>
+                      {!isFenton && (
+                        <span className="text-[10px] text-muted-foreground block">
+                          {formatNum(row.age)} anos{row.ageInfo?.usedCorrectedAge ? ' (corrig.)' : ''}
+                        </span>
+                      )}
+                    </td>
+                    <td>{formatNum(row.height)}</td>
+                    <td>{formatNum(row.weight)}</td>
+                    <td>{formatNum(row.bmi)}</td>
+                    <td>{formatNum(row.ofc)}</td>
+                    <td>{formatPct(row.scores?.[type]?.percentile)}</td>
+                    <td className="font-mono font-semibold">{formatZ(row.scores?.[type]?.z)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="icon-action text-red-500 hover:text-red-700 hover:bg-red-50"
+                        aria-label={`Remover medição de ${displayDate(row.date)}`}
+                        onClick={() => {
+                          setRows(previous => previous.filter(r => r.id !== row.id));
+                          setResetPending(false);
+                        }}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground py-4 text-center">
+            Nenhuma medição adicionada ainda. Preencha os dados ao lado e clique em Calcular.
+          </p>
         )}
+      </section>
+
+      {/* ── Guia de Referência Rápida OMS / SISVAN & Obesidade Grave ───── */}
+      <section className="clinical-card mt-6 bg-slate-50/70">
+        <h3 className="text-sm font-bold text-primary mb-3 flex items-center gap-2">
+          <Ruler className="w-4 h-4 text-primary" />
+          Critérios de Classificação do IMC Pediátrico (OMS / Ministério da Saúde / AAP)
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+            <p className="font-bold text-foreground">Crianças de 0 a 5 anos (OMS)</p>
+            <div className="space-y-1 text-muted-foreground">
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>Escore Z &lt; -3</span><strong className="text-rose-600">Magreza acentuada</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-3 ≤ Z &lt; -2</span><strong className="text-amber-600">Magreza</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-2 ≤ Z ≤ +1</span><strong className="text-emerald-600">Eutrofia</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+1 &lt; Z ≤ +2</span><strong className="text-amber-600">Risco de sobrepeso</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+2 &lt; Z ≤ +3</span><strong className="text-orange-600">Sobrepeso</strong></div>
+              <div className="flex justify-between py-0.5"><span>Escore Z &gt; +3</span><strong className="text-rose-600">Obesidade</strong></div>
+            </div>
+          </div>
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+            <p className="font-bold text-foreground">Crianças e Adolescentes 5–19 anos (OMS)</p>
+            <div className="space-y-1 text-muted-foreground">
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>Escore Z &lt; -3</span><strong className="text-rose-600">Magreza acentuada</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-3 ≤ Z &lt; -2</span><strong className="text-amber-600">Magreza</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>-2 ≤ Z ≤ +1</span><strong className="text-emerald-600">Eutrofia</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+1 &lt; Z ≤ +2</span><strong className="text-orange-600">Sobrepeso</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>+2 &lt; Z ≤ +3</span><strong className="text-rose-600">Obesidade</strong></div>
+              <div className="flex justify-between py-0.5"><span>Escore Z &gt; +3</span><strong className="text-rose-700">Obesidade grave</strong></div>
+            </div>
+          </div>
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+            <p className="font-bold text-foreground">Obesidade Grave (CDC 2022 / AAP · ≥ 2 anos)</p>
+            <div className="space-y-1 text-muted-foreground">
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>P85 a &lt; P95</span><strong className="text-amber-600">Sobrepeso</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>100% a &lt; 120% do P95</span><strong className="text-orange-600">Obesidade Classe 1</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>120% a &lt; 140% do P95</span><strong className="text-rose-600">Obesidade Classe 2</strong></div>
+              <div className="flex justify-between py-0.5 border-b border-slate-100"><span>≥ 140% do P95 (ou ≥ 40)</span><strong className="text-rose-800">Obesidade Classe 3</strong></div>
+              <div className="flex justify-between py-0.5"><span>Desnutrição (%mBMI)</span><strong className="text-slate-700">&lt;80–90% atenção</strong></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Rodapé Científico Local ────────────────────────────────────── */}
+      <footer className="growth-sources">
+        <strong>Referência ativa e metodologia local</strong>
+        <p>{refMeta.source}</p>
+        <p>
+          Cálculos realizados integralmente com tabelas paramétricas LMS / Média-DP embarcadas localmente, interpolação linear intra-segmento, correção SD23 da OMS para valores extremos (|Z| &gt; 3) e equação estendida de IMC CDC 2022 (Wei et al. 2020) para IMC ≥ P95.
+        </p>
       </footer>
     </div>
   );

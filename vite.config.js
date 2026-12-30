@@ -122,6 +122,12 @@ export default defineConfig({
           if (norm.includes('amamentacaoData')) {
             return 'data-amamentacao';
           }
+          if (norm.includes('anthroDataCore')) {
+            return 'data-anthro-core';
+          }
+          if (norm.includes('anthroDataSyndromes')) {
+            return 'data-anthro-syndromes';
+          }
         },
       },
     },
