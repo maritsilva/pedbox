@@ -12,37 +12,18 @@ import LinksTab from '@/components/biblioteca/LinksTab';
 import AnotacoesTab from '@/components/biblioteca/AnotacoesTab';
 import ProtocolosPage from './Protocolos';
 import { DEFAULT_DOCUMENTS } from '@/lib/driveDocumentsData';
-
-// ── Protocols list (duplicated metadata only) ──────────────────────────────
-const PROTOCOLS = [
-  { id: 'crise-asmatica',      title: 'Crise Asmática',                subtitle: 'em Crianças e Adolescentes',                  icon: '🫁', tag: 'Respiratório',      source: 'Albert Einstein · Jun/2024' },
-  { id: 'bronquiolite',        title: 'Bronquiolite',                  subtitle: 'em Crianças < 2 anos',                        icon: '🫧', tag: 'Respiratório',      source: 'Albert Einstein · Jul/2024' },
-  { id: 'convulsao-febril',    title: 'Convulsão Febril Benigna',      subtitle: '6 meses a 5 anos',                            icon: '⚡', tag: 'Neurologia',        source: 'Albert Einstein · Jun/2025' },
-  { id: 'diarreia-aguda',      title: 'Diarreia Aguda',                subtitle: 'em Crianças e Adolescentes',                  icon: '💧', tag: 'Gastroenterologia', source: 'Albert Einstein · Jun/2025' },
-  { id: 'faringoamigdalite',   title: 'Faringoamigdalite',             subtitle: 'em Crianças e Adolescentes',                  icon: '🦠', tag: 'Infectologia',      source: 'Albert Einstein · Jun/2024' },
-  { id: 'febre-sem-sinais',    title: 'Febre sem Sinais Localizatórios', subtitle: 'até 36 meses',                              icon: '🌡️', tag: 'Infectologia',      source: 'Albert Einstein · Jun/2025' },
-  { id: 'laringite',           title: 'Laringite (Crupe)',             subtitle: 'em Crianças e Adolescentes',                  icon: '🗣️', tag: 'Respiratório',      source: 'Albert Einstein · Jun/2024' },
-  { id: 'pneumonia-complicada',title: 'PAC Complicada',                subtitle: 'Pneumonia Adquirida na Comunidade',            icon: '🫁', tag: 'Respiratório',      source: 'SBP · 2024' },
-  { id: 'anemia-ferropriva',   title: 'Anemia Ferropriva',             subtitle: 'Deficiência de Ferro em Lactentes',           icon: '🩸', tag: 'Hematologia',       source: 'SBP · Diretriz Nº 32 · 2026' },
-  { id: 'meningite-bacteriana',title: 'Meningite Aguda Bacteriana',    subtitle: 'em Lactentes, Crianças e Adolescentes',       icon: '🧠', tag: 'Infectologia',      source: 'SCIP · SPP' },
-  { id: 'itu',                 title: 'Infecção do Trato Urinário',    subtitle: 'em Crianças e Adolescentes',                  icon: '💧', tag: 'Infectologia',      source: 'Albert Einstein · Set/2025' },
-];
-
-const TAG_BADGE = {
-  'Respiratório':      { bg: 'bg-blue-100',   text: 'text-blue-700' },
-  'Neurologia':        { bg: 'bg-purple-100', text: 'text-purple-700' },
-  'Gastroenterologia': { bg: 'bg-teal-100',   text: 'text-teal-700' },
-  'Infectologia':      { bg: 'bg-orange-100', text: 'text-orange-700' },
-  'Hematologia':       { bg: 'bg-red-100',    text: 'text-red-700' },
-};
+import { PROTOCOLS, PROTOCOL_TAG_BADGES as TAG_BADGE } from '@/lib/protocolsRegistry';
 
 // ── Search results across protocolos + condutas + links ───────────────────
 function GlobalSearchResults({ q, setSearch }) {
   const navigate = useNavigate();
 
   const filteredProtocols = PROTOCOLS.filter(p =>
-    normalizeSearch(p.title).includes(q) || normalizeSearch(p.subtitle).includes(q) || normalizeSearch(p.tag).includes(q)
-  ).slice(0, 6);
+    normalizeSearch(p.title).includes(q) ||
+    normalizeSearch(p.subtitle || '').includes(q) ||
+    normalizeSearch(p.tag || '').includes(q) ||
+    (p.keywords || []).some(k => normalizeSearch(k).includes(q))
+  ).slice(0, 8);
 
   const filteredCondutas = useMemo(() => {
     const results = [];

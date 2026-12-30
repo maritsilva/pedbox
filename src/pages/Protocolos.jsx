@@ -1,6 +1,8 @@
 import { normalizeSearch } from '@/lib/calculatorRegistry';
+import { PROTOCOLS, getProtocolMeta, loadStructuredProtocol } from '@/lib/protocolsRegistry';
+import StructuredProtocolRenderer from '@/components/protocols/StructuredProtocolRenderer';
 import FluxogramaModal from '@/components/protocols/FluxogramaModal';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { ChevronRight, ChevronLeft, Activity, Pill, LogOut, ClipboardList, Info, GitBranch, ChevronDown, Calculator, Star } from 'lucide-react';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -25,166 +27,6 @@ import FluxogramaAnemiaFerropriva from '@/components/protocols/fluxogramas/Fluxo
 import MeningiteBacteriana from '@/components/protocols/MeningiteBacteriana.jsx';
 import InfeccaoTratoUrinario from '@/components/protocols/InfeccaoTratoUrinario.jsx';
 import HipovitaminoseD from '@/components/protocols/HipovitaminoseD.jsx';
-
-// ── Data ──────────────────────────────────────────────────────────────────────
-
-const PROTOCOLS = [
-{
-  id: 'crise-asmatica',
-  title: 'Crise Asmática',
-  subtitle: 'em Crianças e Adolescentes',
-  icon: '🫁',
-  color: 'blue',
-  tag: 'Respiratório',
-  especialidade: 'Respiratório',
-  source: 'Albert Einstein · Revisado Jun/2024',
-  keywords: ['asma', 'broncoespasmo', 'salbutamol', 'sibilância', 'dispneia'],
-  calcLabel: 'PRAM / Asma',
-  calcPath: '/pram',
-},
-{
-  id: 'bronquiolite',
-  title: 'Bronquiolite',
-  subtitle: 'em Crianças < 2 anos',
-  icon: '🫧',
-  color: 'blue',
-  tag: 'Respiratório',
-  especialidade: 'Respiratório',
-  source: 'Albert Einstein · Revisado Jul/2024',
-  keywords: ['vsr', 'lactente', 'sibilância', 'wood downes', 'hipoxemia'],
-  calcLabel: 'Wood-Downes',
-  calcPath: '/wood-downes',
-},
-{
-  id: 'convulsao-febril',
-  title: 'Convulsão Febril Benigna',
-  subtitle: '6 meses a 5 anos',
-  icon: '⚡',
-  color: 'purple',
-  tag: 'Neurologia',
-  especialidade: 'Neurologia',
-  source: 'Albert Einstein · Revisado Jun/2025',
-  keywords: ['crise', 'epilepsia', 'febre', 'diazepam', 'anticonvulsivante'],
-  calcLabel: 'Glasgow Pediátrico',
-  calcPath: '/glasgow-pediatrico',
-},
-{
-  id: 'diarreia-aguda',
-  title: 'Diarreia Aguda',
-  subtitle: 'em Crianças e Adolescentes',
-  icon: '💧',
-  color: 'teal',
-  tag: 'Gastroenterologia',
-  especialidade: 'Gastroenterologia',
-  source: 'Albert Einstein · Revisado Jun/2025',
-  keywords: ['desidratação', 'sro', 'gastroenterite', 'ors', 'vômito'],
-  calcLabel: 'Hidratação Venosa',
-  calcPath: '/hidratacao',
-},
-{
-  id: 'faringoamigdalite',
-  title: 'Faringoamigdalite',
-  subtitle: 'em Crianças e Adolescentes',
-  icon: '🦠',
-  color: 'orange',
-  tag: 'Infectologia',
-  especialidade: 'Infectologia',
-  source: 'Albert Einstein · Revisado Jun/2024',
-  keywords: ['amigdalite', 'streptococo', 'centor', 'amoxicilina', 'garganta'],
-  calcLabel: 'Centor / McIsaac',
-  calcPath: '/centor-mcisaac',
-},
-{
-   id: 'febre-sem-sinais',
-   title: 'Febre sem Sinais Localizatórios',
-   subtitle: 'até 36 meses',
-   icon: '🌡️',
-   color: 'red',
-   tag: 'Infectologia',
-   especialidade: 'Infectologia',
-   source: 'Albert Einstein · Revisado Jun/2025',
-   keywords: ['febre', 'lactente', 'sepse', 'urina', 'itu'],
-   calcLabel: 'Doses Antitérmicos',
-   calcPath: '/dosagens?drug=dipirona',
-},
-{
-   id: 'laringite',
-   title: 'Laringite (Crupe)',
-   subtitle: 'em Crianças e Adolescentes',
-   icon: '🗣️',
-   color: 'blue',
-   tag: 'Respiratório',
-   especialidade: 'Respiratório',
-   source: 'Albert Einstein · Revisado Jun/2024',
-   keywords: ['crupe', 'tosse de cão', 'estridor', 'dexametasona', 'adrenalina', 'parainfluenza'],
-   calcLabel: 'Dose Dexametasona',
-   calcPath: '/dosagens?drug=dexametasona',
-},
-{
-   id: 'pneumonia-complicada',
-  title: 'PAC Complicada',
-  subtitle: 'Pneumonia Adquirida na Comunidade',
-  icon: '🫁',
-  color: 'blue',
-  tag: 'Respiratório',
-  especialidade: 'Respiratório',
-  source: 'SBP — Pneumologia / Infectologia · Atualização 2024',
-  keywords: ['pneumonia', 'empiema', 'derrame pleural', 'necrosante', 'abscesso pulmonar', 'pacc'],
-  calcLabel: 'Dose Ceftriaxone',
-  calcPath: '/dosagens?drug=ceftriaxone',
-},
-{
-  id: 'anemia-ferropriva',
-  title: 'Anemia Ferropriva',
-  subtitle: 'Deficiência de Ferro em Lactentes',
-  icon: '🩸',
-  color: 'red',
-  tag: 'Hematologia',
-  especialidade: 'Hematologia',
-  source: 'SBP — Hematologia / Nutrologia · Diretriz Nº 32 · 2026',
-  keywords: ['anemia', 'ferro', 'ferropriva', 'ferritina', 'hemoglobina', 'suplementação'],
-  calcLabel: 'Dose Ferro',
-  calcPath: '/dosagens?drug=sulfato-ferroso',
-},
-{
-  id: 'meningite-bacteriana',
-  title: 'Meningite Aguda Bacteriana',
-  subtitle: 'em Lactentes, Crianças e Adolescentes',
-  icon: '🧠',
-  color: 'red',
-  tag: 'Infectologia',
-  especialidade: 'Infectologia',
-  source: 'Sociedade de Infecciologia Pediátrica + SCIP · SPP',
-  keywords: ['meningite', 'meningococo', 'pneumococo', 'haemophilus', 'lcr', 'punção lombar', 'antibiótico', 'cefotaxima', 'ceftriaxone', 'vancomicina'],
-  calcLabel: 'Glasgow Pediátrico',
-  calcPath: '/glasgow-pediatrico',
-},
-{
-  id: 'itu',
-  title: 'Infecção do Trato Urinário',
-  subtitle: 'em Crianças e Adolescentes',
-  icon: '💧',
-  color: 'cyan',
-  tag: 'Infectologia',
-  especialidade: 'Infectologia',
-  source: 'Hospital Israelita Albert Einstein · Versão 3 · Set/2025',
-  keywords: ['itu', 'disúria', 'urocultura', 'urina tipo i', 'pielonefrite', 'uretrite', 'antibiótico', 'cefuroxima', 'cefalexina', 'ceftriaxone'],
-  calcLabel: 'Dose Cefalexina',
-  calcPath: '/dosagens?drug=cefalexina',
-},
-{
-  id: 'hipovitaminose-d',
-  title: 'Hipovitaminose D',
-  subtitle: 'Diagnóstico, Tratamento e Prevenção',
-  icon: '☀️',
-  color: 'green',
-  tag: 'Endocrinologia',
-  especialidade: 'Endocrinologia',
-  source: 'SBP — Dep. Científico de Endocrinologia · Doc. Científico Nº 181 · Nov/2024',
-  keywords: ['vitamina d', 'colecalciferol', 'raquitismo', 'calcidiol', 'calcifediol', 'suplementação', 'deficiência', 'hipocalcemia', 'PTH', 'fosfatase alcalina', 'osteomalácia'],
-  calcLabel: 'Guia Vitamina D',
-  calcPath: '/guia?q=vitamina%20d',
-}];
 
 // ── Severity Table ─────────────────────────────────────────────────────────────
 
@@ -776,6 +618,52 @@ function FluxogramaPanel({ id }) {
 
 }
 
+function StructuredProtocolView({ id }) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(false);
+    loadStructuredProtocol(id)
+      .then((res) => {
+        if (!cancelled) {
+          setData(res);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError(true);
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  if (loading) {
+    return (
+      <div className="bg-white border border-border rounded-2xl p-8 text-center text-sm text-muted-foreground animate-pulse">
+        Carregando protocolo...
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="bg-red-50 border border-red-200 rounded-2xl p-6 text-center text-sm text-red-800">
+        Não foi possível carregar este protocolo no momento.
+      </div>
+    );
+  }
+
+  return <StructuredProtocolRenderer protocol={data} />;
+}
+
 export default function Protocolos() {
   const navigate = useNavigate();
   const { isFavorite, toggleFavorite } = usePageFavorites();
@@ -801,10 +689,13 @@ export default function Protocolos() {
     'hipovitaminose-d': <HipovitaminoseD />
   };
 
+  const selectedMeta = selected ? getProtocolMeta(selected) : null;
+  const hasSelectedDetail = Boolean(selected && (detailMap[selected] || selectedMeta?.dataGroup));
+
   const filtered = useMemo(() => {
     const q = normalizeSearch(search);
     return PROTOCOLS.filter((p) => {
-      const matchesSearch = !q || [p.title, p.subtitle, p.tag, ...(p.keywords || [])].some((s) => normalizeSearch(s).includes(q));
+      const matchesSearch = !q || [p.title, p.subtitle, p.tag, p.especialidade, p.source, ...(p.keywords || [])].some((s) => normalizeSearch(s || '').includes(q));
       const matchesEsp = !activeEsp || p.especialidade === activeEsp;
       return matchesSearch && matchesEsp;
     });
@@ -813,7 +704,7 @@ export default function Protocolos() {
   const especialidades = [...new Set(PROTOCOLS.map((p) => p.especialidade))];
 
   // ── Detail view ──
-  if (selected && detailMap[selected]) {
+  if (hasSelectedDetail) {
     return (
       <div className="max-w-3xl mx-auto px-4 pb-12 pt-6">
         <button
@@ -822,7 +713,7 @@ export default function Protocolos() {
           
           <ChevronLeft className="w-4 h-4" /> Todos os Protocolos
         </button>
-        {detailMap[selected]}
+        {detailMap[selected] || <StructuredProtocolView id={selected} />}
         {FLUXOGRAMAS[selected] &&
         <div className="mt-6">
             <FluxogramaPanel id={selected} />

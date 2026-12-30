@@ -32,20 +32,7 @@ import { CONDUTAS_CATEGORIAS } from '@/lib/condutasData';
 import { normalizeSearch } from '@/lib/calculatorRegistry';
 import { cleanClinicalText } from '@/lib/clinicalTextCleaner';
 import { detectGoogleDriveType } from '@/lib/driveDocumentsData';
-
-// Protocol metadata (matching Biblioteca)
-const PROTOCOLS = [
-  { id: 'crise-asmatica', title: 'Crise Asmática', icon: '🫁', tag: 'Respiratório' },
-  { id: 'bronquiolite', title: 'Bronquiolite', icon: '🫧', tag: 'Respiratório' },
-  { id: 'convulsao-febril', title: 'Convulsão Febril Benigna', icon: '⚡', tag: 'Neurologia' },
-  { id: 'diarreia-aguda', title: 'Diarreia Aguda', icon: '💧', tag: 'Gastroenterologia' },
-  { id: 'faringoamigdalite', title: 'Faringoamigdalite', icon: '🦠', tag: 'Infectologia' },
-  { id: 'febre-sem-sinais', title: 'Febre sem Sinais Localizatórios', icon: '🌡️', tag: 'Infectologia' },
-  { id: 'pneumonia-complicada', title: 'PAC Complicada', icon: '🫁', tag: 'Respiratório' },
-  { id: 'anemia-ferropriva', title: 'Anemia Ferropriva', icon: '🩸', tag: 'Hematologia' },
-  { id: 'meningite-bacteriana', title: 'Meningite Aguda Bacteriana', icon: '🧠', tag: 'Infectologia' },
-  { id: 'itu', title: 'Infecção do Trato Urinário', icon: '💧', tag: 'Infectologia' },
-];
+import { PROTOCOLS } from '@/lib/protocolsRegistry';
 
 const NOTE_COLORS = {
   yellow: { bg: 'bg-amber-50/90', border: 'border-amber-200', text: 'text-amber-950', badge: 'bg-amber-100 text-amber-800' },

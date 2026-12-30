@@ -1,4 +1,5 @@
-import { CALCULATORS, normalizeSearch } from './calculatorRegistry';
+import { CALCULATORS, normalizeSearch } from './calculatorRegistry.js';
+import { PROTOCOLS } from './protocolsRegistry.js';
 // ============================================================
 // BUSCA UNIVERSAL — indexa todos os módulos do site
 // ============================================================
@@ -36,20 +37,6 @@ export async function loadSearchDatasets() {
 export function areSearchDatasetsLoaded() {
   return Boolean(clinicalDatasets);
 }
-
-// Protocolos
-const PROTOCOLS = [
-  { id: 'crise-asmatica',      title: 'Crise Asmática',                      tag: 'Protocolo · Respiratório' },
-  { id: 'bronquiolite',        title: 'Bronquiolite',                         tag: 'Protocolo · Respiratório' },
-  { id: 'convulsao-febril',    title: 'Convulsão Febril Benigna',             tag: 'Protocolo · Neurologia' },
-  { id: 'diarreia-aguda',      title: 'Diarreia Aguda',                       tag: 'Protocolo · Gastroenterologia' },
-  { id: 'faringoamigdalite',   title: 'Faringoamigdalite',                    tag: 'Protocolo · Infectologia' },
-  { id: 'febre-sem-sinais',    title: 'Febre sem Sinais Localizatórios',      tag: 'Protocolo · Infectologia' },
-  { id: 'pneumonia-complicada',title: 'PAC Complicada — Pneumonia',           tag: 'Protocolo · Respiratório' },
-  { id: 'anemia-ferropriva',   title: 'Anemia Ferropriva',                    tag: 'Protocolo · Hematologia' },
-  { id: 'meningite-bacteriana',title: 'Meningite Aguda Bacteriana',           tag: 'Protocolo · Infectologia' },
-  { id: 'itu',                 title: 'Infecção do Trato Urinário',           tag: 'Protocolo · Infectologia' },
-];
 
 // Calculadoras e ferramentas
 const TOOLS_INDEX = [
@@ -114,12 +101,16 @@ export function universalSearch(query, limit = 30) {
 
   // 5. Protocolos (lista local leve)
   for (const p of PROTOCOLS) {
-    if (p.title.toLowerCase().includes(q) || p.tag.toLowerCase().includes(q)) {
+    const matchTitle = normalizeSearch(p.title).includes(q);
+    const matchTag = normalizeSearch(p.tag || '').includes(q);
+    const matchSubtitle = normalizeSearch(p.subtitle || '').includes(q);
+    const matchKw = (p.keywords || []).some(k => normalizeSearch(k).includes(q));
+    if (matchTitle || matchTag || matchSubtitle || matchKw) {
       results.push({
         label: p.title,
-        desc: p.tag,
-        path: `/biblioteca`,
-        icon: '🧪',
+        desc: `Protocolo ? ${p.tag || p.especialidade}`,
+        path: `/biblioteca?tab=protocolos&id=${p.id}`,
+        icon: p.icon || '??',
         type: 'protocolo',
       });
     }
