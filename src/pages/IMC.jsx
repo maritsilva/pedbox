@@ -8,17 +8,17 @@ import {
   RotateCcw,
   Info,
   Activity,
-  ShieldCheck,
   Scale,
   Ruler,
   Sparkles,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import {
   CartesianGrid,
   Line,
   ReferenceLine,
   ResponsiveContainer,
-  Scatter,
   ComposedChart,
   Tooltip,
   XAxis,
@@ -121,9 +121,11 @@ function getNutritionalDiagnosis({ type, age, z, percentile, obesityMetrics }) {
   if (z == null && percentile == null) return null;
 
   if (type === 'bmi') {
-    // Obesidade grave por % do P95 (CDC / AAP) em crianças >= 2 anos
     if (age != null && age >= 2 && obesityMetrics?.pctP95 != null && obesityMetrics.pctP95 >= 120) {
-      const cls = obesityMetrics.pctP95 >= 140 ? 'Obesidade grave (Classe 3 · ≥140% P95)' : 'Obesidade grave (Classe 2 · ≥120% P95)';
+      const cls =
+        obesityMetrics.pctP95 >= 140
+          ? 'Obesidade grave (Classe 3 · ≥140% P95)'
+          : 'Obesidade grave (Classe 2 · ≥120% P95)';
       return {
         label: cls,
         zScore: z,
@@ -133,7 +135,6 @@ function getNutritionalDiagnosis({ type, age, z, percentile, obesityMetrics }) {
       };
     }
 
-    // 0 a 5 anos (menores de 60 meses) — OMS/SISVAN
     if (age != null && age < 5 && z != null) {
       if (z < -3) return { label: 'Magreza acentuada', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar desnutrição primária ou secundária grave. Avaliar perdas, técnica alimentar e suporte nutricional imediato.' };
       if (z < -2) return { label: 'Magreza', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar curva de ganho de peso, aceitação alimentar e investigar infecções de repetição ou má absorção.' };
@@ -143,7 +144,6 @@ function getNutritionalDiagnosis({ type, age, z, percentile, obesityMetrics }) {
       return { label: 'Obesidade', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Rastrear comorbidades associadas, avaliar histórico gestacional e familiar, acompanhamento multidisciplinar pediátrico.' };
     }
 
-    // 5 a 19/20 anos — OMS/SISVAN
     if (z != null) {
       if (z < -3) return { label: 'Magreza acentuada', zScore: z, badge: 'bg-rose-50 text-rose-700 border-rose-200', conduta: 'Investigar transtornos alimentares, doenças consumptivas crônicas ou desnutrição grave. Encaminhar para acompanhamento intensivo.' };
       if (z < -2) return { label: 'Magreza', zScore: z, badge: 'bg-amber-50 text-amber-700 border-amber-200', conduta: 'Avaliar ingestão calórica e de micronutrientes, hábitos familiares e descartar comorbidades de base.' };
@@ -237,57 +237,50 @@ export function formatAgeYearsMonths(rowOrAge, measureDate, birthDate) {
   return '—';
 }
 
-function getCurvesAtX(series, targetX) {
-  if (!series || !series.length || !Number.isFinite(targetX)) return [];
-  const covering = series.filter(c => {
-    if (!c.data || !c.data.length) return false;
-    const minX = c.data[0].x;
-    const maxX = c.data[c.data.length - 1].x;
-    return targetX >= minX - 0.05 && targetX <= maxX + 0.05;
-  });
-  const chosen = covering.length > 0 ? covering : series;
-  const map = new Map();
-
-  for (const curve of chosen) {
-    if (map.has(curve.label)) continue;
-    const pts = curve.data;
-    if (!pts.length) continue;
-    let val = pts[0].value;
-    if (targetX <= pts[0].x) {
-      val = pts[0].value;
-    } else if (targetX >= pts[pts.length - 1].x) {
-      val = pts[pts.length - 1].value;
-    } else {
-      const idx = pts.findIndex(p => p.x >= targetX);
-      if (idx === 0) val = pts[0].value;
-      else if (idx > 0) {
-        const p0 = pts[idx - 1];
-        const p1 = pts[idx];
-        const t = (targetX - p0.x) / (p1.x - p0.x || 1);
-        val = p0.value + t * (p1.value - p0.value);
-      }
-    }
-    map.set(curve.label, {
-      label: curve.label,
-      sortKey: curve.sortKey,
-      isMedian: curve.isMedian,
-      isWarning: curve.isWarning,
-      isExtreme: curve.isExtreme,
-      value: val,
-    });
+/** Linear interpolation along a curve's {x, value} array */
+function interpolateCurveY(pts, targetX) {
+  if (!pts || !pts.length) return null;
+  if (targetX < pts[0].x - 1e-6 || targetX > pts[pts.length - 1].x + 1e-6) return null;
+  if (targetX <= pts[0].x) return pts[0].value;
+  if (targetX >= pts[pts.length - 1].x) return pts[pts.length - 1].value;
+  let lo = 0;
+  let hi = pts.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (Math.abs(pts[mid].x - targetX) < 1e-9) return pts[mid].value;
+    if (pts[mid].x < targetX) lo = mid + 1;
+    else hi = mid - 1;
   }
-
-  return Array.from(map.values()).sort((a, b) => b.sortKey - a.sortKey);
+  const p0 = pts[Math.max(0, hi)];
+  const p1 = pts[Math.min(pts.length - 1, lo)];
+  if (!p0 || !p1 || p1.x === p0.x) return (p0 || p1).value;
+  const t = (targetX - p0.x) / (p1.x - p0.x);
+  return Math.round((p0.value + t * (p1.value - p0.value)) * 100) / 100;
 }
 
-function CustomGrowthTooltip({ active = false, label = null, series, rows, type, mode, referenceId }) {
+function getCurveStroke(curve, monochrome) {
+  if (monochrome) {
+    if (curve.isMedian) return { stroke: '#0F172A', width: 2.4, dash: '' };
+    if (curve.isExtreme || curve.isExtendedRatio) return { stroke: '#475569', width: 1.4, dash: '2 3' };
+    if (curve.isWarning) return { stroke: '#475569', width: 1.5, dash: '6 3' };
+    return { stroke: '#94A3B8', width: 1.15, dash: '4 4' };
+  }
+  if (curve.isMedian) return { stroke: '#0F4C81', width: 2.6, dash: '' };
+  if (curve.isExtendedRatio) return { stroke: '#BE123C', width: 1.7, dash: '3 3' };
+  if (curve.isExtreme) return { stroke: '#E11D48', width: 1.5, dash: '5 3' };
+  if (curve.isWarning) return { stroke: '#D97706', width: 1.6, dash: '6 3' };
+  return { stroke: '#7CA3C8', width: 1.2, dash: '4 3' };
+}
+
+function CustomGrowthTooltip({ active = false, payload = [], label = null, curveMeta = [], rows = [], type, mode, referenceId }) {
   if (!active || label == null) return null;
   const targetX = Number(label);
   if (!Number.isFinite(targetX)) return null;
 
   const isLengthAxis = type === 'wflh';
   const isPma = referenceId === 'fenton2025';
-  const curves = mode === 'z' ? [] : getCurvesAtX(series, targetX);
+  const rowPayload = payload?.[0]?.payload || {};
+
   const tolerance = isLengthAxis ? 0.8 : isPma ? 0.35 : 0.15;
   const nearRow = rows?.find(r => {
     const rx = isLengthAxis ? r.height : r.age;
@@ -308,8 +301,16 @@ function CustomGrowthTooltip({ active = false, label = null, series, rows, type,
 
   const patientVal = type === 'wflh' ? nearRow?.weight : nearRow?.[type];
 
+  const curveValues =
+    mode === 'z'
+      ? []
+      : curveMeta
+          .map(cm => ({ ...cm, val: rowPayload[cm.key] }))
+          .filter(cm => Number.isFinite(cm.val))
+          .sort((a, b) => b.sortKey - a.sortKey);
+
   return (
-    <div className="bg-white/95 backdrop-blur-xs p-3 rounded-xl shadow-lg border border-slate-200 text-xs min-w-[185px] space-y-2">
+    <div className="bg-white/95 backdrop-blur-xs p-3 rounded-xl shadow-lg border border-slate-200 text-xs min-w-[190px] space-y-2">
       <div className="border-b border-slate-100 pb-1.5">
         <span className="font-bold text-slate-800 block text-xs">{headerPrimary}</span>
         <span className="text-[11px] text-slate-500 font-medium">{headerSub}</span>
@@ -318,7 +319,7 @@ function CustomGrowthTooltip({ active = false, label = null, series, rows, type,
       {nearRow && nearRow.scores?.[type]?.z != null && (
         <div className="bg-teal-50 border border-teal-200 p-2 rounded-lg space-y-0.5">
           <span className="text-[10px] font-bold text-teal-700 uppercase tracking-wide block">
-            Medição do paciente · {displayDate(nearRow.date)}
+            Paciente · {displayDate(nearRow.date)}
           </span>
           <div className="font-bold text-slate-900 text-sm">
             {formatNum(patientVal)} {TYPES[type].unit}
@@ -341,18 +342,18 @@ function CustomGrowthTooltip({ active = false, label = null, series, rows, type,
             </div>
           ))}
         </div>
-      ) : curves.length > 0 ? (
+      ) : curveValues.length > 0 ? (
         <div className="space-y-0.5">
           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wide block">
             Curvas {TYPES[type].label} ({TYPES[type].unit})
           </span>
-          {curves.map(c => (
+          {curveValues.map(c => (
             <div
-              key={c.label}
+              key={c.key}
               className={`flex justify-between py-0.5 items-center gap-3 ${
                 c.isMedian
                   ? 'font-bold text-[#164B73] bg-sky-50/80 px-1.5 rounded'
-                  : c.isExtreme
+                  : c.isExtreme || c.isExtendedRatio
                     ? 'text-rose-700 font-medium'
                     : c.isWarning
                       ? 'text-amber-700'
@@ -360,7 +361,7 @@ function CustomGrowthTooltip({ active = false, label = null, series, rows, type,
               }`}
             >
               <span>{c.label}:</span>
-              <span className="font-mono">{formatNum(c.value)}</span>
+              <span className="font-mono">{formatNum(c.val)}</span>
             </div>
           ))}
         </div>
@@ -369,18 +370,17 @@ function CustomGrowthTooltip({ active = false, label = null, series, rows, type,
   );
 }
 
-function getCurveStroke(curve, monochrome) {
-  if (monochrome) {
-    if (curve.isMedian) return { stroke: '#1E293B', width: 2.4, dash: '' };
-    if (curve.isExtreme) return { stroke: '#475569', width: 1.5, dash: '2 3' };
-    if (curve.isWarning) return { stroke: '#475569', width: 1.4, dash: '5 3' };
-    return { stroke: '#94A3B8', width: 1.1, dash: '4 4' };
-  }
-  if (curve.isMedian) return { stroke: '#0F4C81', width: 2.5, dash: '' };
-  if (curve.isExtendedRatio) return { stroke: '#BE123C', width: 1.7, dash: '3 3' };
-  if (curve.isExtreme) return { stroke: '#E11D48', width: 1.4, dash: '4 3' };
-  if (curve.isWarning) return { stroke: '#D97706', width: 1.5, dash: '5 3' };
-  return { stroke: '#7CA3C8', width: 1.15, dash: '4 3' };
+/** Custom prominent SVG marker for patient measurement(s) on the curve */
+function PatientDot({ cx, cy, payload, monochrome }) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || payload?.patient == null) return null;
+  const fill = monochrome ? '#0F172A' : '#0D9488';
+  const halo = monochrome ? '#64748B' : '#14B8A6';
+  return (
+    <g>
+      <circle cx={cx} cy={cy} r={12} fill={halo} fillOpacity={0.2} />
+      <circle cx={cx} cy={cy} r={6.5} fill={fill} stroke="#FFFFFF" strokeWidth={2.5} />
+    </g>
+  );
 }
 
 function GrowthPlot({
@@ -401,47 +401,21 @@ function GrowthPlot({
   const isLengthAxis = type === 'wflh';
   const isPma = refMeta.axis === 'pmaWeeks';
 
-  // Build points plotted for the current measure
+  // Plotted patient measurements for current tab
   const points = useMemo(() => {
     return rows
       .filter(r => r.scores?.[type]?.z != null)
       .map(r => {
         const xVal = isLengthAxis ? r.height : r.age;
         const yVal = mode === 'z' ? r.scores[type].z : (isLengthAxis ? r.weight : r[type]);
-        return { x: xVal, value: yVal, date: r.date };
+        return { x: Math.round(xVal * 1000) / 1000, value: Math.round(yVal * 100) / 100, date: r.date };
       })
       .filter(p => Number.isFinite(p.x) && Number.isFinite(p.value))
       .sort((a, b) => a.x - b.x);
   }, [rows, type, mode, isLengthAxis]);
 
-  // Resolve smart age window when viewing standard age-axis charts
-  const resolvedWindow = useMemo(() => {
-    if (isLengthAxis || isPma) return null;
-    const maxRefAge = (refMeta.maxAgeMonths || 228) / 12;
-    const minRefAge = (refMeta.minAgeMonths || 0) / 12;
-    if (type === 'ofc' && (reference === 'who' || reference === 'cdc')) {
-      return [0, reference === 'who' ? 5 : 3];
-    }
-    if (ageWindow === 'full') return [minRefAge, maxRefAge];
-    if (ageWindow !== 'auto') {
-      const preset = AGE_WINDOWS.find(w => w.id === ageWindow);
-      if (preset?.range) {
-        return [Math.max(minRefAge, preset.range[0]), Math.min(maxRefAge, preset.range[1])];
-      }
-    }
-    // Auto window adapts cleanly to the patient's age so infants aren't squished into 0–19y!
-    if (points.length > 0) {
-      const minPt = Math.min(...points.map(p => p.x));
-      const maxPt = Math.max(...points.map(p => p.x));
-      if (maxPt <= 2 && minRefAge < 2) return [0, Math.min(2, maxRefAge)];
-      if (maxPt <= 5 && minRefAge < 5) return [0, Math.min(5, maxRefAge)];
-      if (minPt >= 5) return [Math.max(minRefAge, 5), maxRefAge];
-      if (minPt >= 2) return [Math.max(minRefAge, 2), maxRefAge];
-    }
-    return [minRefAge, maxRefAge];
-  }, [ageWindow, isLengthAxis, isPma, points, refMeta, reference, type]);
-
-  const { series, xDomain, xAxisLabel } = useMemo(() => {
+  // Generate full unclipped series from local engine (fast & synchronous)
+  const { series, xDomain: fullDomain, xAxisLabel } = useMemo(() => {
     return generateAnthroChartSeries({
       referenceId: reference,
       sex,
@@ -450,75 +424,171 @@ function GrowthPlot({
       formatId,
       customValues: custom,
       customIsSds,
-      ageWindow: resolvedWindow,
+      ageWindow: null,
     });
-  }, [reference, sex, type, wflhVariant, formatId, custom, customIsSds, resolvedWindow]);
+  }, [reference, sex, type, wflhVariant, formatId, custom, customIsSds]);
 
+  // Resolve clean X domain with comfortable margins so points are never glued to the Y axis!
   const domainX = useMemo(() => {
+    const [fullMin, fullMax] = fullDomain;
     if (zoom && points.length > 0) {
-      const padX = isLengthAxis ? 6 : isPma ? 2.5 : Math.max(0.5, (Math.max(...points.map(p => p.x)) - Math.min(...points.map(p => p.x))) * 0.3 + 0.8);
-      const lo = Math.max(xDomain[0], Math.min(...points.map(p => p.x)) - padX);
-      const hi = Math.min(xDomain[1], Math.max(...points.map(p => p.x)) + padX);
-      return [Math.round(lo * 10) / 10, Math.round(hi * 10) / 10];
+      const minP = Math.min(...points.map(p => p.x));
+      const maxP = Math.max(...points.map(p => p.x));
+      const pad = isLengthAxis ? 8 : isPma ? 3 : Math.max(1, (maxP - minP) * 0.35 + 1);
+      const lo = Math.max(fullMin, Math.floor((minP - pad) * 2) / 2);
+      const hi = Math.min(fullMax, Math.ceil((maxP + pad) * 2) / 2);
+      return lo < hi ? [lo, hi] : [fullMin, fullMax];
     }
-    if (resolvedWindow) {
-      return [
-        Math.max(xDomain[0], resolvedWindow[0]),
-        Math.min(xDomain[1], resolvedWindow[1]),
-      ];
-    }
-    return xDomain;
-  }, [zoom, points, xDomain, resolvedWindow, isLengthAxis, isPma]);
 
-  // Compute Y-axis domain strictly from visible points inside domainX
+    if (isLengthAxis || isPma) return [fullMin, fullMax];
+    if (type === 'ofc' && (reference === 'who' || reference === 'cdc')) {
+      return [0, reference === 'who' ? 5 : 3];
+    }
+    if (ageWindow === 'full') return [fullMin, fullMax];
+    if (ageWindow !== 'auto') {
+      const preset = AGE_WINDOWS.find(w => w.id === ageWindow);
+      if (preset?.range) {
+        const lo = Math.max(fullMin, preset.range[0]);
+        const hi = Math.min(fullMax, preset.range[1]);
+        if (lo < hi) return [lo, hi];
+      }
+    }
+
+    // Smart auto window with breathing room around the patient's age
+    if (points.length > 0) {
+      const minP = Math.min(...points.map(p => p.x));
+      const maxP = Math.max(...points.map(p => p.x));
+      if (maxP <= 1.85 && fullMin < 2) return [fullMin, Math.min(2, fullMax)];
+      if (maxP <= 4.75 && fullMin < 5) return [fullMin, Math.min(5, fullMax)];
+      if (minP >= 5.5 && fullMax > 5) return [Math.max(fullMin, 5), fullMax];
+      if (minP >= 2.3 && fullMax > 2) return [Math.max(fullMin, 2), fullMax];
+    }
+    return [fullMin, fullMax];
+  }, [fullDomain, zoom, points, isLengthAxis, isPma, type, reference, ageWindow]);
+
+  // Build unified Recharts dataset (one row per X, all curves as columns + patient column)
+  // This guarantees 100% crisp Recharts rendering, accurate hover tooltips, and prominent dots!
+  const { unifiedData, curveMeta, lastCurveRowIdx } = useMemo(() => {
+    if (!series.length) return { unifiedData: [], curveMeta: [], lastCurveRowIdx: -1 };
+    const [dMin, dMax] = domainX;
+
+    // Group series by curve label (each label may have 1 or 2 segments, e.g., 0–2y and 2–19y)
+    const byLabel = new Map();
+    for (const s of series) {
+      if (!byLabel.has(s.label)) {
+        byLabel.set(s.label, {
+          key: `c_${byLabel.size}`,
+          label: s.label,
+          sortKey: s.sortKey,
+          isMedian: s.isMedian,
+          isWarning: s.isWarning,
+          isExtreme: s.isExtreme,
+          isExtendedRatio: s.isExtendedRatio,
+          segments: [],
+        });
+      }
+      byLabel.get(s.label).segments.push(s);
+    }
+
+    const metaList = Array.from(byLabel.values()).sort((a, b) => a.sortKey - b.sortKey);
+    const hasTwoSegments = metaList.some(m => m.segments.length >= 2);
+    const splitX = hasTwoSegments ? metaList[0].segments[0].data.at(-1)?.x : null;
+    const splitVisible = splitX != null && splitX > dMin + 0.01 && splitX < dMax - 0.01;
+
+    // Collect clean X grid inside [dMin, dMax]
+    const xSet = new Set([dMin, dMax]);
+    for (const m of metaList) {
+      for (const seg of m.segments) {
+        for (const p of seg.data) {
+          if (p.x >= dMin && p.x <= dMax) xSet.add(p.x);
+        }
+      }
+    }
+
+    // Build sorted rows for curves
+    const sortedX = Array.from(xSet).sort((a, b) => a - b);
+    const rowsOut = [];
+
+    const makeCurveRow = (xVal, forceSegment = null) => {
+      const row = { x: xVal };
+      if (mode !== 'z') {
+        for (const m of metaList) {
+          let seg;
+          if (forceSegment != null && m.segments[forceSegment]) {
+            seg = m.segments[forceSegment];
+          } else if (m.segments.length === 1) {
+            seg = m.segments[0];
+          } else {
+            seg = xVal < splitX - 1e-6 ? m.segments[0] : m.segments[1];
+          }
+          const yVal = interpolateCurveY(seg?.data, xVal);
+          if (yVal != null) row[m.key] = yVal;
+        }
+      }
+      return row;
+    };
+
+    for (const xVal of sortedX) {
+      if (splitVisible && Math.abs(xVal - splitX) < 1e-6) {
+        // End of segment 0 (recumbent), null gap, start of segment 1 (standing)
+        rowsOut.push(makeCurveRow(splitX, 0));
+        rowsOut.push({ x: Math.round((splitX + 0.0005) * 10000) / 10000, isBreak: true });
+        rowsOut.push(makeCurveRow(splitX, 1));
+      } else {
+        // When dMax == splitX (e.g. 0–2y view), force segment 0 (recumbent) at x = 2.0!
+        const forceSeg = hasTwoSegments && splitX != null && Math.abs(dMax - splitX) < 1e-6 && Math.abs(xVal - splitX) < 1e-6 ? 0 : null;
+        rowsOut.push(makeCurveRow(xVal, forceSeg));
+      }
+    }
+
+    // Merge patient measurement points cleanly into the unified dataset
+    for (const pt of points) {
+      const existing = rowsOut.find(r => !r.isBreak && Math.abs(r.x - pt.x) < 1e-4);
+      if (existing) {
+        existing.patient = pt.value;
+      } else {
+        const ptRow = makeCurveRow(pt.x);
+        ptRow.patient = pt.value;
+        rowsOut.push(ptRow);
+      }
+    }
+
+    rowsOut.sort((a, b) => a.x - b.x);
+
+    // Find the last row index inside [dMin, dMax] that has curve data (for right-edge labels)
+    let lastIdx = -1;
+    for (let i = rowsOut.length - 1; i >= 0; i--) {
+      if (!rowsOut[i].isBreak && rowsOut[i].x <= dMax + 1e-4 && rowsOut[i][metaList[0]?.key] != null) {
+        lastIdx = i;
+        break;
+      }
+    }
+
+    return { unifiedData: rowsOut, curveMeta: metaList, lastCurveRowIdx: lastIdx };
+  }, [series, domainX, points, mode]);
+
+  // Compute Y-axis domain strictly from visible curves + patient points
   const domainY = useMemo(() => {
     if (mode === 'z') {
       const zVals = [-3.2, 3.2, ...points.map(p => p.value)];
       return [Math.floor(Math.min(...zVals) - 0.3), Math.ceil(Math.max(...zVals) + 0.3)];
     }
-    const visibleVals = [
-      ...series.flatMap(c =>
-        c.data
-          .filter(p => p.x >= domainX[0] - 0.1 && p.x <= domainX[1] + 0.1)
-          .map(p => p.value)
-      ),
-      ...points.map(p => p.value),
-    ];
-    if (!visibleVals.length) return [0, 30];
-    const min = Math.min(...visibleVals);
-    const max = Math.max(...visibleVals);
-    const pad = Math.max((max - min) * 0.07, 0.6);
-    return [Math.max(0, Math.floor((min - pad) * 10) / 10), Math.ceil((max + pad) * 10) / 10];
-  }, [mode, series, points, domainX]);
-
-  // Identify rightmost segment so we only draw end-of-curve labels on the right edge
-  const maxSeg = useMemo(() => (series.length ? Math.max(...series.map(s => s.segment)) : 0), [series]);
-
-  // Right-edge labels for each curve (only on the rightmost segment!)
-  const rightEdgeLabels = useMemo(() => {
-    if (mode === 'z' || !series.length) return [];
-    const labels = [];
-    for (const c of series) {
-      if (c.segment !== maxSeg) continue;
-      // Find last point within domainX
-      const inView = c.data.filter(p => p.x <= domainX[1] + 0.05);
-      const lastPt = inView.at(-1);
-      if (lastPt) {
-        labels.push({
-          label: c.label,
-          y: lastPt.value,
-          x: lastPt.x,
-          isMedian: c.isMedian,
-          isWarning: c.isWarning,
-          isExtreme: c.isExtreme,
-          isExtendedRatio: c.isExtendedRatio,
-        });
+    const vals = [];
+    for (const row of unifiedData) {
+      if (row.isBreak) continue;
+      for (const cm of curveMeta) {
+        if (Number.isFinite(row[cm.key])) vals.push(row[cm.key]);
       }
+      if (Number.isFinite(row.patient)) vals.push(row.patient);
     }
-    return labels;
-  }, [mode, series, domainX, maxSeg]);
+    if (!vals.length) return [0, 30];
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const pad = Math.max((max - min) * 0.08, 0.8);
+    return [Math.max(0, Math.floor(min - pad)), Math.ceil(max + pad)];
+  }, [mode, unifiedData, curveMeta, points]);
 
-  if (!series.length) {
+  if (!unifiedData.length) {
     return (
       <div className="growth-empty">
         <Info className="w-6 h-6 mx-auto mb-2 text-muted-foreground" />
@@ -527,7 +597,12 @@ function GrowthPlot({
     );
   }
 
-  const showTwoYearSplit = !isLengthAxis && !isPma && (reference === 'who' || reference === 'klinefelter') && domainX[0] < 2 && domainX[1] > 2;
+  const showTwoYearSplit =
+    !isLengthAxis &&
+    !isPma &&
+    (reference === 'who' || reference === 'klinefelter') &&
+    domainX[0] < 2 &&
+    domainX[1] > 2;
 
   return (
     <div
@@ -535,21 +610,28 @@ function GrowthPlot({
       role="img"
       aria-label={`Gráfico de ${TYPES[type].label}, ${mode === 'z' ? 'escore Z' : 'curvas de referência'} ${refMeta.shortLabel}. ${rows.length} medições.`}
     >
-      <ResponsiveContainer width="100%" height={430}>
-        <ComposedChart margin={{ top: 18, right: 54, bottom: 26, left: 4 }}>
+      <ResponsiveContainer width="100%" height={440}>
+        <ComposedChart data={unifiedData} margin={{ top: 18, right: 56, bottom: 28, left: 6 }}>
           <CartesianGrid stroke="#e7edf4" strokeDasharray="3 3" />
           <XAxis
             type="number"
             dataKey="x"
             domain={domainX}
             allowDataOverflow
+            tickCount={7}
             tick={{ fontSize: 11, fill: '#475569' }}
             tickFormatter={v => formatNum(v, isLengthAxis || isPma ? 0 : 1)}
-            label={{ value: xAxisLabel, position: 'insideBottom', offset: -8, fontSize: 11, fill: '#334155', fontWeight: 600 }}
+            label={{
+              value: xAxisLabel,
+              position: 'insideBottom',
+              offset: -10,
+              fontSize: 11,
+              fill: '#334155',
+              fontWeight: 600,
+            }}
           />
           <YAxis
             type="number"
-            dataKey="value"
             domain={domainY}
             allowDataOverflow
             width={50}
@@ -566,9 +648,10 @@ function GrowthPlot({
             }}
           />
           <Tooltip
+            cursor={{ stroke: '#94A3B8', strokeDasharray: '3 3' }}
             content={
               <CustomGrowthTooltip
-                series={series}
+                curveMeta={curveMeta}
                 rows={rows}
                 type={type}
                 mode={mode}
@@ -583,7 +666,7 @@ function GrowthPlot({
               stroke="#94A3B8"
               strokeDasharray="2 4"
               strokeWidth={1}
-              label={{ value: '2a (deitado → em pé)', position: 'insideTopRight', fontSize: 10, fill: '#64748B' }}
+              label={{ value: '2a', position: 'insideTopRight', fontSize: 10, fill: '#64748B' }}
             />
           )}
 
@@ -594,7 +677,7 @@ function GrowthPlot({
                   y={z}
                   stroke={
                     monochrome
-                      ? z === 0 ? '#1E293B' : '#94A3B8'
+                      ? z === 0 ? '#0F172A' : '#94A3B8'
                       : z === 0
                         ? '#0F4C81'
                         : Math.abs(z) === 3
@@ -604,7 +687,7 @@ function GrowthPlot({
                             : '#CBD5E1'
                   }
                   strokeDasharray={z === 0 ? '' : '4 4'}
-                  strokeWidth={z === 0 ? 2 : Math.abs(z) >= 2 ? 1.4 : 1}
+                  strokeWidth={z === 0 ? 2.2 : Math.abs(z) >= 2 ? 1.5 : 1}
                   label={{
                     value: `${z > 0 ? `+${z}` : z} Z`,
                     position: 'right',
@@ -614,94 +697,73 @@ function GrowthPlot({
                   }}
                 />
               ))
-            : series.map(c => {
-                const st = getCurveStroke(c, monochrome);
-                const visiblePts = c.data.filter(p => p.x >= domainX[0] - 0.05 && p.x <= domainX[1] + 0.05);
-                const lastIdx = visiblePts.length - 1;
-                const drawLabel = c.segment === maxSeg && lastIdx >= 0;
+            : curveMeta.map(cm => {
+                const st = getCurveStroke(cm, monochrome);
                 return (
                   <Line
-                    key={c.id}
-                    data={visiblePts}
-                    dataKey="value"
-                    name={c.label}
-                    type="monotone"
+                    key={cm.key}
+                    dataKey={cm.key}
+                    name={cm.label}
+                    type="linear"
+                    connectNulls={false}
                     dot={false}
                     activeDot={false}
                     stroke={st.stroke}
                     strokeWidth={st.width}
                     strokeDasharray={st.dash}
                     isAnimationActive={false}
-                    label={
-                      drawLabel
-                        ? ({ x, y, index }) =>
-                            index === lastIdx && Number.isFinite(x) && Number.isFinite(y) ? (
-                              <text
-                                x={x + 5}
-                                y={y + 3}
-                                fill={st.stroke}
-                                fontSize={10}
-                                fontWeight={c.isMedian ? 700 : 600}
-                              >
-                                {c.label}
-                              </text>
-                            ) : null
-                        : false
+                    label={({ x, y, index }) =>
+                      index === lastCurveRowIdx && Number.isFinite(x) && Number.isFinite(y) ? (
+                        <text
+                          x={x + 6}
+                          y={y + 3}
+                          fill={st.stroke}
+                          fontSize={10}
+                          fontWeight={cm.isMedian ? 700 : 600}
+                        >
+                          {cm.label}
+                        </text>
+                      ) : null
                     }
                   />
                 );
               })}
 
-          {/* Patient trajectory line when 2+ points exist */}
-          {points.length >= 2 && (
-            <Line
-              data={points}
-              dataKey="value"
-              name="Trajetória"
-              type="linear"
-              stroke={monochrome ? '#0F172A' : '#0D9488'}
-              strokeWidth={2.4}
-              dot={false}
-              isAnimationActive={false}
-            />
-          )}
-
-          {/* Patient measurement dots */}
-          <Scatter
-            data={points}
-            name="Medições"
-            fill={monochrome ? '#0F172A' : '#0D9488'}
-            stroke="#FFFFFF"
-            strokeWidth={2}
+          {/* Patient points + longitudinal trajectory line */}
+          <Line
+            dataKey="patient"
+            name="Paciente"
+            type="linear"
+            connectNulls
+            stroke={monochrome ? '#0F172A' : '#0D9488'}
+            strokeWidth={2.5}
+            dot={<PatientDot monochrome={monochrome} />}
+            activeDot={{ r: 8, fill: monochrome ? '#0F172A' : '#0F4C81', stroke: '#FFFFFF', strokeWidth: 2.5 }}
             isAnimationActive={false}
           />
         </ComposedChart>
       </ResponsiveContainer>
 
-      {/* Clean Legend */}
       <div className="growth-legend flex-wrap">
         {mode === 'centiles' &&
-          rightEdgeLabels
-            .slice()
-            .sort((a, b) => a.y - b.y)
-            .map(item => (
-              <span
-                key={item.label}
-                className={
-                  item.isMedian
-                    ? 'font-bold text-[#0F4C81] bg-sky-50 border-sky-200'
-                    : item.isExtreme || item.isExtendedRatio
-                      ? 'text-rose-700 bg-rose-50/70 border-rose-200'
-                      : item.isWarning
-                        ? 'text-amber-800 bg-amber-50/70 border-amber-200'
-                        : ''
-                }
-              >
-                {item.label}
-              </span>
-            ))}
+          curveMeta.map(item => (
+            <span
+              key={item.key}
+              className={
+                item.isMedian
+                  ? 'font-bold text-[#0F4C81] bg-sky-50 border-sky-200'
+                  : item.isExtreme || item.isExtendedRatio
+                    ? 'text-rose-700 bg-rose-50/70 border-rose-200'
+                    : item.isWarning
+                      ? 'text-amber-800 bg-amber-50/70 border-amber-200'
+                      : ''
+              }
+            >
+              {item.label}
+            </span>
+          ))}
         <strong className="flex items-center gap-1.5 text-teal-800">
-          <span className="w-2.5 h-2.5 rounded-full bg-teal-600 inline-block ring-2 ring-teal-200" />
+          <i className="w-2.5 h-2.5 rounded-full bg-teal-600 inline-block ring-2 ring-teal-200 not-italic" />
           Paciente ({points.length})
         </strong>
       </div>
@@ -715,6 +777,7 @@ export default function IMC() {
   const [customInput, setCustomInput] = useState('3;10;25;50;75;90;97');
   const [custom, setCustom] = useState('3;10;25;50;75;90;97');
   const [customIsSds, setCustomIsSds] = useState(false);
+  const [showChartConfig, setShowChartConfig] = useState(false);
   const [form, setForm] = useState(initialForm);
   const [ageMode, setAgeMode] = useState('age'); // 'age' | 'birthDate'
   const [ageYears, setAgeYears] = useState('');
@@ -741,7 +804,6 @@ export default function IMC() {
     setError('');
   };
 
-  // Group references cleanly for optgroups
   const groupedReferences = useMemo(() => {
     const groups = new Map();
     for (const ref of ANTHRO_REFERENCES) {
@@ -751,7 +813,6 @@ export default function IMC() {
     return Array.from(groups.entries());
   }, []);
 
-  // Preview dinâmico de IMC quando peso e altura são digitados
   const liveBmiPreview = useMemo(() => {
     if (form.measurement !== 'combined') return null;
     const h = Number(String(form.height).replace(',', '.'));
@@ -768,20 +829,17 @@ export default function IMC() {
     setError('');
     setAgeWindow('auto');
 
-    // Adjust sex if reference is sex-specific
     let nextSex = form.sex;
     if (!meta.sexes.includes(nextSex)) {
       nextSex = meta.sexes[0];
     }
 
-    // Adjust chart format defaults cleanly
     if (nextRefId === 'cdc' && formatId === 'who-z') {
       setFormatId('five-percent-centiles');
     } else if (nextRefId === 'who' && formatId === 'five-percent-centiles') {
       setFormatId('who-z');
     }
 
-    // Adjust measurement & active tab
     const supportsCombined = meta.measures.includes('weight') && meta.measures.includes('height');
     const nextMeasurement = supportsCombined ? 'combined' : meta.measures[0];
     const nextType = meta.measures.includes(type) ? type : meta.measures[0];
@@ -879,7 +937,6 @@ export default function IMC() {
         setWflhVariant(result.wflhSubType);
       }
 
-      // Select best active chart tab for what was just calculated
       if (form.measurement === 'combined') {
         if (result.scores.bmi?.z != null) setType('bmi');
         else if (result.scores.wflh?.z != null) setType('wflh');
@@ -912,7 +969,6 @@ export default function IMC() {
     setAgeWindow('auto');
   }
 
-  // Diagnóstico nutricional calculado da última medição na aba atual
   const diagnosisInfo = useMemo(() => {
     if (!last || !last.scores?.[type]) return null;
     return getNutritionalDiagnosis({
@@ -924,7 +980,6 @@ export default function IMC() {
     });
   }, [last, type, isFenton]);
 
-  // Cards de resumo de todos os indicadores da última consulta
   const visitSummaryCards = useMemo(() => {
     if (!lastAny) return [];
     const order = ['bmi', 'height', 'weight', 'wflh', 'ofc'];
@@ -941,14 +996,16 @@ export default function IMC() {
 
   const activeBmiMetrics = lastAny?.scores?.bmi?.obesityMetrics || null;
   const supportsCombined = refMeta.measures.includes('weight') && refMeta.measures.includes('height');
+  const activeFormatLabel = ANTHRO_CHART_FORMATS.find(f => f.id === formatId)?.label || 'Curvas';
+  const activeWindowLabel = AGE_WINDOWS.find(w => w.id === ageWindow)?.label || 'Automático';
 
   return (
     <div className="clinical-page growth-workspace">
       <PageHeader
         kind="calculator"
-        eyebrow="Antropometria pediátrica local"
+        eyebrow="Acompanhamento do crescimento"
         title="IMC e Curvas de Crescimento"
-        description="Cálculo instantâneo de IMC, escore Z, percentis, métricas estendidas de obesidade e curvas interativas com tabelas oficiais locais (OMS, CDC 2022, Fenton 2025 e 6 síndromes genéticas)."
+        description="Calcule IMC, escore Z, percentis e acompanhe a evolução de estatura, peso e perímetro cefálico com as curvas oficiais OMS, CDC 2022, Fenton 2025 e síndromes genéticas."
       >
         <button
           className="growth-favorite"
@@ -960,13 +1017,6 @@ export default function IMC() {
           Favoritos
         </button>
       </PageHeader>
-
-      <div className="review-note mb-5 flex items-start gap-3 bg-emerald-50/70 border border-emerald-200 text-emerald-950 rounded-xl p-3.5">
-        <ShieldCheck className="w-5 h-5 text-emerald-600 flex-shrink-0 mt-0.5" />
-        <p className="text-xs leading-relaxed">
-          <strong>Motor antropométrico 100% local e offline:</strong> todos os escores Z, percentis e curvas são calculados diretamente no seu dispositivo com tabelas LMS oficiais (OMS 2006/2007 com correção SD23, CDC 2000/2022 Extended BMI-Z, Fenton 2025 e curvas de síndromes), sem dependência de APIs externas e com privacidade total.
-        </p>
-      </div>
 
       <div className="growth-workbench">
         {/* ── Painel de Entrada ────────────────────────────────────────── */}
@@ -1001,7 +1051,6 @@ export default function IMC() {
                 </select>
               </label>
 
-              {/* Idade / Data de Nascimento ou IG Pós-Menstrual (Fenton) */}
               {isFenton ? (
                 <div className="bg-sky-50/70 p-3.5 rounded-xl border border-sky-200 space-y-2.5">
                   <span className="text-xs font-bold text-[#164B73] block">
@@ -1324,7 +1373,7 @@ export default function IMC() {
               )}
 
               <p className="text-xs text-muted-foreground leading-relaxed">
-                Comprimento deitado recomendado antes de 2 anos e estatura em pé a partir de 2 anos (transição automática de 0,7 cm na OMS).
+                Comprimento deitado recomendado antes de 2 anos e estatura em pé a partir de 2 anos.
               </p>
 
               {error && (
@@ -1366,13 +1415,13 @@ export default function IMC() {
 
         {/* ── Painel de Resultados e Curvas Interativas ────────────────── */}
         <section className="growth-chart-panel clinical-card">
-          {/* Cards de todos os índices da última medição (estilo AnthroCalc) */}
+          {/* Cards de todos os índices da última medição */}
           {visitSummaryCards.length > 0 && (
             <div className="mb-5 space-y-2.5">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <span className="text-xs font-bold text-[#164B73] uppercase tracking-wider flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-teal-600" />
-                  Resultados da última consulta · {formatAgeYearsMonths(lastAny)}
+                  Resultados · {formatAgeYearsMonths(lastAny)}
                   {lastAny.ageInfo?.usedCorrectedAge && !isFenton && (
                     <span className="ml-1 px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-bold">
                       Idade corrigida
@@ -1380,7 +1429,7 @@ export default function IMC() {
                   )}
                 </span>
                 <span className="text-[11px] text-slate-500">
-                  Clique em um indicador para alternar o gráfico
+                  Clique no indicador para ver a curva
                 </span>
               </div>
 
@@ -1438,7 +1487,8 @@ export default function IMC() {
             ))}
           </div>
 
-          <div className="growth-chart-heading">
+          {/* Cabeçalho da Curva + Mini Botão de Configuração */}
+          <div className="growth-chart-heading mb-3">
             <div>
               <p className="eyebrow">
                 {refMeta.shortLabel} · {form.sex === 'M' ? 'Masculino' : 'Feminino'}
@@ -1449,118 +1499,134 @@ export default function IMC() {
                   : `${TYPES[type].label} por ${isFenton ? 'idade pós-menstrual' : 'idade'}`}
               </h2>
             </div>
-            <span className="growth-session-count">{rows.length} {rows.length === 1 ? 'medição' : 'medições'}</span>
-          </div>
 
-          {/* Controles de Ajuste de Curvas e Faixa Etária */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
-            <label className="field-label">
-              Formato das curvas
-              <select
-                value={formatId}
-                onChange={e => {
-                  setFormatId(e.target.value);
-                  if (e.target.value !== 'custom') setCustomIsSds(false);
-                }}
+            <div className="flex items-center gap-2">
+              <span className="growth-session-count">
+                {rows.length} {rows.length === 1 ? 'medição' : 'medições'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowChartConfig(v => !v)}
+                aria-expanded={showChartConfig}
+                aria-label="Configurar formato das curvas e recorte de idade"
+                title={`${activeFormatLabel} · Recorte: ${activeWindowLabel}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
+                  showChartConfig
+                    ? 'bg-[#164B73] text-white border-[#164B73]'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-[#20A6A6] hover:text-[#164B73]'
+                }`}
               >
-                {ANTHRO_CHART_FORMATS.map(f => (
-                  <option
-                    key={f.id}
-                    value={f.id}
-                    disabled={f.id === 'cdc-obesity-extended' && type !== 'bmi'}
-                  >
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {type === 'wflh' ? (
-              <label className="field-label">
-                Subcurva Peso/Estatura
-                <select value={wflhVariant} onChange={e => setWflhVariant(e.target.value)}>
-                  <option value="wfl">Peso para comprimento (&lt; 2 anos · deitado)</option>
-                  {(reference === 'who' || reference === 'cdc') && (
-                    <option value="wfh">Peso para estatura (2–5 anos · em pé)</option>
-                  )}
-                </select>
-              </label>
-            ) : !isFenton && !(type === 'ofc' && (reference === 'who' || reference === 'cdc')) ? (
-              <label className="field-label">
-                Recorte de idade no gráfico
-                <select value={ageWindow} onChange={e => setAgeWindow(e.target.value)}>
-                  {AGE_WINDOWS.map(w => (
-                    <option key={w.id} value={w.id}>
-                      {w.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <div className="flex items-end pb-1">
-                <span className="text-xs text-slate-500 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200 w-full">
-                  {isFenton
-                    ? 'Faixa fixa: 22 sem 3 d a 50 semanas pós-menstruais'
-                    : `Faixa oficial da curva: 0 a ${reference === 'who' ? '5' : '3'} anos`}
-                </span>
-              </div>
-            )}
+                {showChartConfig ? <X size={14} /> : <SlidersHorizontal size={14} />}
+                <span className="hidden sm:inline">Configurar</span>
+              </button>
+            </div>
           </div>
 
-          {formatId === 'custom' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4 bg-slate-50 p-3 rounded-xl border border-slate-200">
-              <label className="field-label">
-                Unidade
-                <select
-                  value={customIsSds ? 'z' : 'p'}
-                  onChange={e => {
-                    const isZ = e.target.value === 'z';
-                    setCustomIsSds(isZ);
-                    const def = isZ ? '-3;-2;-1;0;1;2;3' : '3;10;25;50;75;90;97';
-                    setCustom(def);
-                    setCustomInput(def);
-                  }}
-                >
-                  <option value="p">Percentis (0,1–99,9)</option>
-                  <option value="z">Escore Z (-4 a +4)</option>
-                </select>
-              </label>
-              <label className="field-label sm:col-span-2">
-                Valores separados por ponto e vírgula (;)
-                <div className="flex gap-2">
-                  <input value={customInput} onChange={e => setCustomInput(e.target.value)} />
-                  <button type="button" className="filter-toggle shrink-0" onClick={() => setCustom(customInput)}>
-                    Aplicar
-                  </button>
+          {/* Mini Painel Retrátil de Configuração das Curvas */}
+          {showChartConfig && (
+            <div className="mb-4 p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="field-label">
+                  Formato das curvas
+                  <select
+                    value={formatId}
+                    onChange={e => {
+                      setFormatId(e.target.value);
+                      if (e.target.value !== 'custom') setCustomIsSds(false);
+                    }}
+                  >
+                    {ANTHRO_CHART_FORMATS.map(f => (
+                      <option
+                        key={f.id}
+                        value={f.id}
+                        disabled={f.id === 'cdc-obesity-extended' && type !== 'bmi'}
+                      >
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {type === 'wflh' ? (
+                  <label className="field-label">
+                    Subcurva Peso/Estatura
+                    <select value={wflhVariant} onChange={e => setWflhVariant(e.target.value)}>
+                      <option value="wfl">Peso para comprimento (&lt; 2 anos · deitado)</option>
+                      {(reference === 'who' || reference === 'cdc') && (
+                        <option value="wfh">Peso para estatura (2–5 anos · em pé)</option>
+                      )}
+                    </select>
+                  </label>
+                ) : !isFenton && !(type === 'ofc' && (reference === 'who' || reference === 'cdc')) ? (
+                  <label className="field-label">
+                    Recorte de idade no gráfico
+                    <select value={ageWindow} onChange={e => setAgeWindow(e.target.value)}>
+                      {AGE_WINDOWS.map(w => (
+                        <option key={w.id} value={w.id}>
+                          {w.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+
+              {formatId === 'custom' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-200">
+                  <label className="field-label">
+                    Unidade
+                    <select
+                      value={customIsSds ? 'z' : 'p'}
+                      onChange={e => {
+                        const isZ = e.target.value === 'z';
+                        setCustomIsSds(isZ);
+                        const def = isZ ? '-3;-2;-1;0;1;2;3' : '3;10;25;50;75;90;97';
+                        setCustom(def);
+                        setCustomInput(def);
+                      }}
+                    >
+                      <option value="p">Percentis (0,1–99,9)</option>
+                      <option value="z">Escore Z (-4 a +4)</option>
+                    </select>
+                  </label>
+                  <label className="field-label sm:col-span-2">
+                    Valores separados por ponto e vírgula (;)
+                    <div className="flex gap-2">
+                      <input value={customInput} onChange={e => setCustomInput(e.target.value)} />
+                      <button type="button" className="filter-toggle shrink-0" onClick={() => setCustom(customInput)}>
+                        Aplicar
+                      </button>
+                    </div>
+                  </label>
                 </div>
-              </label>
+              )}
+
+              <div className="growth-chart-controls pt-2 border-t border-slate-200 !mb-0">
+                <button type="button" aria-pressed={mode === 'centiles'} onClick={() => setMode('centiles')}>
+                  Curvas de referência
+                </button>
+                <button type="button" aria-pressed={mode === 'z'} onClick={() => setMode('z')}>
+                  Evolução em Escore Z
+                </button>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={monochrome}
+                    onChange={e => setMonochrome(e.target.checked)}
+                  />
+                  Monocromático
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={zoom}
+                    onChange={e => setZoom(e.target.checked)}
+                  />
+                  Aproximar medições
+                </label>
+              </div>
             </div>
           )}
-
-          <div className="growth-chart-controls">
-            <button type="button" aria-pressed={mode === 'centiles'} onClick={() => setMode('centiles')}>
-              Curvas de referência
-            </button>
-            <button type="button" aria-pressed={mode === 'z'} onClick={() => setMode('z')}>
-              Evolução em Escore Z
-            </button>
-            <label>
-              <input
-                type="checkbox"
-                checked={monochrome}
-                onChange={e => setMonochrome(e.target.checked)}
-              />
-              Monocromático
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={zoom}
-                onChange={e => setZoom(e.target.checked)}
-              />
-              Aproximar medições
-            </label>
-          </div>
 
           <GrowthPlot
             reference={reference}
@@ -1606,7 +1672,6 @@ export default function IMC() {
                 </div>
               )}
 
-              {/* Métricas Estendidas de IMC (AnthroCalc / CDC 2022 / Freedman 2020 / WHO SD23) */}
               {activeBmiMetrics && (type === 'bmi' || activeBmiMetrics.pctP95 >= 95 || activeBmiMetrics.pctMedian < 85) && (
                 <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/75 space-y-2.5">
                   <div className="flex items-center justify-between flex-wrap gap-2">
@@ -1648,7 +1713,7 @@ export default function IMC() {
                     </div>
                     <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                       <span className="text-[11px] text-slate-500 block">
-                        {activeBmiMetrics.modifiedZ != null ? 'IMC-Z Modificado (CDC)' : `Dist. da mediana (ln)`}
+                        {activeBmiMetrics.modifiedZ != null ? 'IMC-Z Modificado (CDC)' : 'Dist. da mediana (ln)'}
                       </span>
                       <strong className="text-sm text-slate-900">
                         {activeBmiMetrics.modifiedZ != null
@@ -1780,12 +1845,12 @@ export default function IMC() {
         </div>
       </section>
 
-      {/* ── Rodapé Científico Local ────────────────────────────────────── */}
+      {/* ── Rodapé Científico ──────────────────────────────────────────── */}
       <footer className="growth-sources">
-        <strong>Referência ativa e metodologia local</strong>
+        <strong>Referência ativa e metodologia</strong>
         <p>{refMeta.source}</p>
         <p>
-          Cálculos realizados integralmente com tabelas paramétricas LMS / Média-DP embarcadas localmente, interpolação linear intra-segmento, correção SD23 da OMS para valores extremos (|Z| &gt; 3) e equação estendida de IMC CDC 2022 (Wei et al. 2020) para IMC ≥ P95.
+          Cálculos baseados em tabelas paramétricas LMS / Média-DP com interpolação linear intra-segmento, correção SD23 da OMS (|Z| &gt; 3) e equação estendida de IMC CDC 2022 (Wei et al. 2020) para IMC ≥ P95.
         </p>
       </footer>
     </div>
