@@ -1,128 +1,278 @@
 import React, { useState, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Calculator, RotateCcw, AlertTriangle, Info, Activity, Ruler, Star } from 'lucide-react';
-import { usePageFavorites } from '@/hooks/usePageFavorites.jsx';
+import { Link } from 'react-router-dom';
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
-  ReferenceLine, ReferenceDot, ResponsiveContainer,
+  Activity,
+  Calculator,
+  RotateCcw,
+  Star,
+  HeartPulse,
+  Ruler,
+  Info,
+} from 'lucide-react';
+import {
+  ComposedChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
 } from 'recharts';
-import { calcPercentile } from '@/lib/cdcGrowthData';
-import { getBPPercentile, generateBPCurve, getBPCategory } from '@/lib/bpData';
+import PageHeader from '@/components/PageHeader';
+import { usePageFavorites } from '@/hooks/usePageFavorites.jsx';
+import { localDate } from '@/lib/growthMeasurements';
+import {
+  BP_STANDARDS,
+  getBpStandardMeta,
+  evaluateBloodPressure,
+  generateAnthroBPCurve,
+} from '@/lib/anthroBpEngine';
 
-// ─── helpers ──────────────────────────────────────────────────────────────────
-function calcAgeYears(birthDate, measureDate) {
-  const b = new Date(birthDate);
-  const m = new Date(measureDate);
-  const months = (m.getFullYear() - b.getFullYear()) * 12 + (m.getMonth() - b.getMonth())
-    + (m.getDate() >= b.getDate() ? 0 : -1);
-  return { ageMonths: months, ageYears: months / 12 };
+function getBirthDateFromAge(years, months, measureDate) {
+  const y = parseInt(years, 10) || 0;
+  const m = parseInt(months, 10) || 0;
+  if (!years && !months && y === 0 && m === 0) return '';
+  const refDate = measureDate ? new Date(`${measureDate}T12:00:00Z`) : new Date();
+  const d = new Date(refDate);
+  d.setUTCFullYear(d.getUTCFullYear() - y);
+  d.setUTCMonth(d.getUTCMonth() - m);
+  return d.toISOString().slice(0, 10);
 }
 
-function today() { return new Date().toISOString().slice(0, 10); }
+function getAgeFromBirthDate(birthDate, measureDate) {
+  if (!birthDate) return null;
+  const start = new Date(`${birthDate}T12:00:00Z`);
+  const end = measureDate ? new Date(`${measureDate}T12:00:00Z`) : new Date();
+  if (start > end || isNaN(start.getTime()) || isNaN(end.getTime())) return null;
+  let years = end.getUTCFullYear() - start.getUTCFullYear();
+  let months = end.getUTCMonth() - start.getUTCMonth();
+  let days = end.getUTCDate() - start.getUTCDate();
+  if (days < 0) months -= 1;
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+  return { years: Math.max(0, years), months: Math.max(0, months) };
+}
 
-// ─── BP Chart ─────────────────────────────────────────────────────────────────
-function BPChart({ type, sex, heightP, ageYears, value, title }) {
-  const curveData = useMemo(
-    () => generateBPCurve(type, sex, heightP),
-    [type, sex, heightP]
-  );
+const fmt = (val, dec = 1) =>
+  val == null || !Number.isFinite(val)
+    ? '—'
+    : new Intl.NumberFormat('pt-BR', { maximumFractionDigits: dec }).format(val);
 
-  const colors = { p50: '#22c55e', p90: '#3b82f6', p95: '#f59e0b', p99: '#ef4444' };
-  const yLabel = type === 'sys' ? 'PAS (mmHg)' : 'PAD (mmHg)';
+const fmtZ = val => {
+  if (val == null || !Number.isFinite(val)) return '—';
+  return `${val > 0 ? '+' : ''}${fmt(val, 2)} Z`;
+};
 
+const CURVE_DEFS = [
+  { key: 'p50', label: 'P50', stroke: '#0F4C81', width: 2.3, dash: '' },
+  { key: 'p90', label: 'P90', stroke: '#2563EB', width: 1.5, dash: '4 3' },
+  { key: 'p95', label: 'P95', stroke: '#D97706', width: 1.7, dash: '5 3' },
+  { key: 'stage2', label: 'Est. 2', stroke: '#E11D48', width: 1.6, dash: '3 3' },
+];
+
+function PatientDot({ cx, cy, payload }) {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || payload?.patient == null) return null;
   return (
-    <div className="bg-white border border-border rounded-2xl p-5 shadow-sm">
-      <h3 className="text-sm font-semibold text-foreground mb-1">{title}</h3>
-      <p className="text-xs text-muted-foreground mb-4">Percentis por sexo/idade (AAP 2017 · altura P{Math.round(heightP)})</p>
-      <ResponsiveContainer width="100%" height={240}>
-        <LineChart data={curveData} margin={{ top: 8, right: 16, left: 0, bottom: 8 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
-          <XAxis
-            dataKey="age"
-            type="number"
-            domain={[1, 17]}
-            ticks={[1, 2, 4, 6, 8, 10, 12, 14, 16, 17]}
-            label={{ value: 'Idade (anos)', position: 'insideBottom', offset: -4, style: { fontSize: 10 } }}
-            tick={{ fontSize: 10 }}
-          />
-          <YAxis
-            label={{ value: yLabel, angle: -90, position: 'insideLeft', offset: 8, style: { fontSize: 10 } }}
-            tick={{ fontSize: 10 }}
-          />
-          <Tooltip
-            formatter={(val, name) => [`${val} mmHg`, name]}
-            labelFormatter={v => `${v} anos`}
-            contentStyle={{ fontSize: 11, borderRadius: 8 }}
-          />
-          {['p50', 'p90', 'p95', 'p99'].map(k => (
-            <Line
-              key={k}
-              type="monotone"
-              dataKey={k}
-              stroke={colors[k]}
-              strokeWidth={k === 'p50' ? 2 : 1.5}
-              dot={false}
-              name={k.replace('p', 'P')}
-              strokeDasharray={k === 'p95' || k === 'p99' ? '4 2' : undefined}
-            />
-          ))}
-          {value != null && (
-            <ReferenceLine x={Math.round(ageYears)} stroke="#6366f1" strokeDasharray="4 2" strokeWidth={1.5} />
-          )}
-          {value != null && (
-            <ReferenceDot
-              x={Math.round(ageYears)}
-              y={value}
-              r={6}
-              fill="#6366f1"
-              stroke="white"
-              strokeWidth={2}
-              label={{ value: `${value}`, position: 'right', style: { fontSize: 10, fill: '#6366f1', fontWeight: 700 } }}
-            />
-          )}
-        </LineChart>
-      </ResponsiveContainer>
-      <div className="flex flex-wrap gap-3 mt-2">
-        {[['p50','P50','#22c55e'],['p90','P90','#3b82f6'],['p95','P95','#f59e0b'],['p99','P99','#ef4444']].map(([,lbl,clr]) => (
-          <span key={lbl} className="flex items-center gap-1 text-xs text-muted-foreground">
-            <span className="w-3 h-0.5 inline-block rounded" style={{ backgroundColor: clr }} />
-            {lbl}
-          </span>
+    <g>
+      <circle cx={cx} cy={cy} r={11} fill="#14B8A6" fillOpacity={0.22} />
+      <circle cx={cx} cy={cy} r={6} fill="#0D9488" stroke="#FFFFFF" strokeWidth={2.4} />
+    </g>
+  );
+}
+
+function CustomBPTooltip({ active, payload, label, kind }) {
+  if (!active || !payload?.length || label == null) return null;
+  const row = payload[0]?.payload || {};
+  const unit = 'mmHg';
+  const title = kind === 'sys' ? 'PAS' : 'PAD';
+  return (
+    <div className="bg-white/95 backdrop-blur-xs p-3 rounded-xl shadow-lg border border-slate-200 text-xs min-w-[168px] space-y-1.5">
+      <div className="border-b border-slate-100 pb-1">
+        <span className="font-bold text-slate-800">{fmt(Number(label), 1)} anos</span>
+      </div>
+      {Number.isFinite(row.patient) && (
+        <div className="bg-teal-50 border border-teal-200 p-1.5 rounded-lg">
+          <span className="text-[10px] font-bold text-teal-700 uppercase block">Paciente</span>
+          <span className="font-bold text-slate-900">{title}: {fmt(row.patient, 0)} {unit}</span>
+        </div>
+      )}
+      <div className="space-y-0.5">
+        {CURVE_DEFS.slice().reverse().map(c => (
+          Number.isFinite(row[c.key]) ? (
+            <div key={c.key} className={`flex justify-between gap-3 ${c.key === 'p50' ? 'font-bold text-[#0F4C81]' : 'text-slate-600'}`}>
+              <span>{c.label}:</span>
+              <span className="font-mono">{fmt(row[c.key], 0)} {unit}</span>
+            </div>
+          ) : null
         ))}
-        <span className="flex items-center gap-1 text-xs text-indigo-500 font-semibold">
-          <span className="w-3 h-0.5 inline-block rounded bg-indigo-500" />
-          Paciente
-        </span>
       </div>
     </div>
   );
 }
 
-// ─── Percentile bar ───────────────────────────────────────────────────────────
-function PercBar({ label, percentile, refValues }) {
-  const color =
-    percentile < 90 ? '#22c55e' :
-    percentile < 95 ? '#3b82f6' :
-    percentile < 99 ? '#f59e0b' : '#ef4444';
+function BPChart({ standardId, kind, sex, heightPercentile, patientAge, patientValue, title }) {
+  const stdMeta = getBpStandardMeta(standardId);
+  const data = useMemo(
+    () =>
+      generateAnthroBPCurve({
+        standardId,
+        kind,
+        sex,
+        heightPercentile,
+        patientAge,
+        patientValue,
+      }),
+    [standardId, kind, sex, heightPercentile, patientAge, patientValue]
+  );
+
+  const lastIdx = data.length - 1;
+  const domainY = useMemo(() => {
+    const vals = [];
+    for (const r of data) {
+      if (Number.isFinite(r.p50)) vals.push(r.p50);
+      if (Number.isFinite(r.stage2)) vals.push(r.stage2);
+      if (Number.isFinite(r.patient)) vals.push(r.patient);
+    }
+    if (!vals.length) return [30, 150];
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    return [Math.max(20, Math.floor((min - 8) / 5) * 5), Math.ceil((max + 8) / 5) * 5];
+  }, [data]);
 
   return (
-    <div className="bg-white border border-border rounded-xl p-4 shadow-sm">
-      <div className="flex items-center justify-between mb-2">
-        <p className="text-xs font-medium text-muted-foreground">{label}</p>
-        <span className="text-lg font-bold text-foreground">P{percentile}</span>
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <h3 className="text-sm font-bold text-[#164B73]">{title}</h3>
+        <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+          Estatura P{fmt(heightPercentile, 0)}
+        </span>
       </div>
-      <div className="w-full bg-secondary rounded-full h-2 mb-3">
+      <p className="text-[11px] text-slate-500 mb-3">
+        {stdMeta.shortLabel} · {sex === 'M' ? 'Masculino' : 'Feminino'} · Estágio 2 = P95 + 12 mmHg
+      </p>
+
+      <ResponsiveContainer width="100%" height={275}>
+        <ComposedChart data={data} margin={{ top: 12, right: 48, bottom: 22, left: 4 }}>
+          <CartesianGrid stroke="#e7edf4" strokeDasharray="3 3" />
+          <XAxis
+            type="number"
+            dataKey="age"
+            domain={[stdMeta.minAge, stdMeta.maxAge]}
+            tickCount={7}
+            tick={{ fontSize: 11, fill: '#475569' }}
+            label={{ value: 'Idade (anos)', position: 'insideBottom', offset: -8, fontSize: 11, fill: '#334155', fontWeight: 600 }}
+          />
+          <YAxis
+            type="number"
+            domain={domainY}
+            width={44}
+            tick={{ fontSize: 11, fill: '#475569' }}
+            label={{ value: kind === 'sys' ? 'PAS (mmHg)' : 'PAD (mmHg)', angle: -90, position: 'insideLeft', offset: 10, fontSize: 11, fill: '#334155', fontWeight: 600 }}
+          />
+          <Tooltip
+            cursor={{ stroke: '#94A3B8', strokeDasharray: '3 3' }}
+            content={<CustomBPTooltip kind={kind} />}
+          />
+
+          {CURVE_DEFS.map(c => (
+            <Line
+              key={c.key}
+              dataKey={c.key}
+              name={c.label}
+              type="linear"
+              dot={false}
+              activeDot={false}
+              stroke={c.stroke}
+              strokeWidth={c.width}
+              strokeDasharray={c.dash}
+              isAnimationActive={false}
+              label={({ x, y, index }) =>
+                index === lastIdx && Number.isFinite(x) && Number.isFinite(y) ? (
+                  <text x={x + 5} y={y + 3} fill={c.stroke} fontSize={10} fontWeight={c.key === 'p50' ? 700 : 600}>
+                    {c.label}
+                  </text>
+                ) : null
+              }
+            />
+          ))}
+
+          <Line
+            dataKey="patient"
+            name="Paciente"
+            type="linear"
+            connectNulls
+            stroke="#0D9488"
+            strokeWidth={0}
+            dot={<PatientDot />}
+            activeDot={{ r: 8, fill: '#0F4C81', stroke: '#FFFFFF', strokeWidth: 2 }}
+            isAnimationActive={false}
+          />
+        </ComposedChart>
+      </ResponsiveContainer>
+
+      <div className="flex flex-wrap items-center gap-3 mt-2 pt-2 border-t border-slate-100 text-[11px] text-slate-600">
+        {CURVE_DEFS.map(c => (
+          <span key={c.key} className="inline-flex items-center gap-1.5 font-medium">
+            <i className="w-3 h-0.5 inline-block rounded not-italic" style={{ backgroundColor: c.stroke }} />
+            {c.label}
+          </span>
+        ))}
+        {patientValue != null && (
+          <span className="inline-flex items-center gap-1.5 font-bold text-teal-800 ml-auto">
+            <i className="w-2.5 h-2.5 rounded-full bg-teal-600 inline-block ring-2 ring-teal-200 not-italic" />
+            Paciente ({patientValue} mmHg)
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BPScoreCard({ title, value, res, showZ }) {
+  const pct = res?.percentile ?? 0;
+  const barColor =
+    pct < 90 ? '#10B981' :
+    pct < 95 ? '#F59E0B' :
+    pct < 99 ? '#F97316' : '#E11D48';
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-3">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">{title}</p>
+          <p className="text-2xl font-extrabold text-slate-900 mt-0.5">
+            {fmt(value, 0)} <span className="text-xs font-semibold text-slate-500">mmHg</span>
+          </p>
+        </div>
+        <div className="text-right">
+          <span className="text-lg font-extrabold text-[#164B73] block">{res?.percentileLabel || '—'}</span>
+          {showZ && res?.z != null && (
+            <span className="text-xs font-mono font-semibold text-slate-500">{fmtZ(res.z)}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
         <div
-          className="h-2 rounded-full transition-all duration-700"
-          style={{ width: `${Math.min(percentile, 100)}%`, backgroundColor: color }}
+          className="h-2 rounded-full transition-all duration-500"
+          style={{ width: `${Math.min(Math.max(pct, 2), 100)}%`, backgroundColor: barColor }}
         />
       </div>
-      {refValues && (
-        <div className="grid grid-cols-4 gap-1 text-center">
-          {[['P50', refValues.p50], ['P90', refValues.p90], ['P95', refValues.p95], ['P99', refValues.p99]].map(([lbl, val]) => (
-            <div key={lbl} className="bg-secondary/60 rounded-lg py-1">
-              <p className="text-xs text-muted-foreground">{lbl}</p>
-              <p className="text-xs font-bold text-foreground">{val}</p>
+
+      {res?.ref && (
+        <div className="grid grid-cols-5 gap-1.5 text-center">
+          {[
+            ['P5', res.ref.p5],
+            ['P50', res.ref.p50],
+            ['P90', res.ref.p90],
+            ['P95', res.ref.p95],
+            ['P95+12', res.ref.p95plus12],
+          ].map(([lbl, val]) => (
+            <div key={lbl} className={`rounded-lg py-1.5 px-1 ${lbl === 'P95' ? 'bg-amber-50 border border-amber-200' : lbl === 'P95+12' ? 'bg-rose-50 border border-rose-200' : 'bg-slate-50 border border-slate-100'}`}>
+              <p className="text-[10px] font-semibold text-slate-500">{lbl}</p>
+              <p className="text-xs font-bold text-slate-900">{val}</p>
             </div>
           ))}
         </div>
@@ -131,281 +281,461 @@ function PercBar({ label, percentile, refValues }) {
   );
 }
 
-// ─── Main page ────────────────────────────────────────────────────────────────
 export default function PressaoArterial() {
-   const [form, setForm] = useState({
-     birthDate: '',
-     measureDate: today(),
-     sex: 'M',
-     height: '',
-     systolic: '',
-     diastolic: '',
-   });
-   const [result, setResult] = useState(null);
-   const [error, setError] = useState('');
-   const { toggleFavorite, isFavorite } = usePageFavorites();
+  const [standardId, setStandardId] = useState('aap2017');
+  const [ageMode, setAgeMode] = useState('age'); // 'age' | 'birthDate'
+  const [heightMode, setHeightMode] = useState('cm'); // 'cm' | 'percentile'
+  const [ageYears, setAgeYears] = useState('');
+  const [ageMonths, setAgeMonths] = useState('');
+  const [form, setForm] = useState({
+    birthDate: '',
+    measureDate: localDate(),
+    sex: 'M',
+    height: '',
+    heightPercentile: '50',
+    systolic: '',
+    diastolic: '',
+  });
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const { toggleFavorite, isFavorite } = usePageFavorites();
 
-  const set = (k, v) => { setForm(f => ({ ...f, [k]: v })); setResult(null); setError(''); };
+  const stdMeta = getBpStandardMeta(standardId);
+  const set = (k, v) => {
+    setForm(f => ({ ...f, [k]: v }));
+    setError('');
+  };
 
-  const handleCalc = (e) => {
+  function handleCalc(e) {
     e.preventDefault();
     setError('');
+    try {
+      const parseNum = val => {
+        const s = String(val ?? '').trim();
+        if (!s) return NaN;
+        if (!/^\d+(?:[.,]\d+)?$/.test(s)) return NaN;
+        return Number(s.replace(',', '.'));
+      };
 
-    if (!form.birthDate || !form.measureDate || !form.height || !form.systolic || !form.diastolic) {
-      setError('Preencha todos os campos para calcular.');
-      return;
+      let ageYearsDirect = null;
+      let birthDateToUse = form.birthDate;
+
+      if (ageMode === 'age') {
+        const y = parseInt(ageYears, 10);
+        const m = parseInt(ageMonths, 10);
+        if (isNaN(y) && isNaN(m)) {
+          throw new Error('Informe a idade do paciente (anos e/ou meses).');
+        }
+        const yrs = (isNaN(y) ? 0 : y) + (isNaN(m) ? 0 : m) / 12;
+        ageYearsDirect = yrs;
+      } else {
+        if (!birthDateToUse) throw new Error('Informe a data de nascimento do paciente.');
+        if (!form.measureDate) throw new Error('Informe a data da aferição.');
+      }
+
+      const systolic = parseNum(form.systolic);
+      const diastolic = parseNum(form.diastolic);
+      const heightCm = heightMode === 'cm' ? parseNum(form.height) : null;
+      const heightPercentileDirect = heightMode === 'percentile' ? parseNum(form.heightPercentile) : null;
+
+      const res = evaluateBloodPressure({
+        standardId,
+        sex: form.sex,
+        birthDate: birthDateToUse,
+        measureDate: form.measureDate,
+        ageYearsDirect,
+        heightCm,
+        heightPercentileDirect,
+        systolic,
+        diastolic,
+      });
+
+      setResult(res);
+    } catch (err) {
+      setError(err.message);
     }
+  }
 
-    const { ageMonths, ageYears } = calcAgeYears(form.birthDate, form.measureDate);
-    const ageInt = Math.floor(ageYears);
-
-    if (ageInt < 1 || ageInt > 17) {
-      setError('Idade deve estar entre 1 e 17 anos para cálculo de PA pediátrica.');
-      return;
-    }
-
-    const h = parseFloat(form.height);
-    const sys = parseFloat(form.systolic);
-    const dias = parseFloat(form.diastolic);
-
-    if (h < 50 || h > 230) { setError('Altura inválida.'); return; }
-    if (sys < 50 || sys > 250) { setError('PAS inválida.'); return; }
-    if (dias < 20 || dias > 200) { setError('PAD inválida.'); return; }
-
-    // Height percentile using CDC tables
-    const heightR = calcPercentile('height', form.sex, ageMonths, h);
-    const heightP = heightR.percentile;
-    if (heightP == null) {
-      setError('A referência de estatura disponível começa aos 2 anos. Para menores de 2 anos, consulte a tabela clínica específica.');
-      return;
-    }
-
-    // BP percentiles
-    const sysR = getBPPercentile('sys', form.sex, ageInt, heightP, sys);
-    const diasR = getBPPercentile('dias', form.sex, ageInt, heightP, dias);
-
-    const category = getBPCategory(sysR.percentile, diasR.percentile, ageInt < 13, sys, dias, sysR.ref?.p95, diasR.ref?.p95);
-
-    setResult({ ageYears, ageInt, h, sys, dias, heightP, heightR, sysR, diasR, category, sex: form.sex });
-  };
-
-  const handleReset = () => {
-    setForm({ birthDate: '', measureDate: today(), sex: 'M', height: '', systolic: '', diastolic: '' });
+  function handleReset() {
+    setAgeYears('');
+    setAgeMonths('');
+    setForm({
+      birthDate: '',
+      measureDate: localDate(),
+      sex: 'M',
+      height: '',
+      heightPercentile: '50',
+      systolic: '',
+      diastolic: '',
+    });
     setResult(null);
     setError('');
-  };
+  }
+
+  const chartHeightP = result?.heightPercentile ?? (heightMode === 'percentile' ? Number(form.heightPercentile) || 50 : 50);
 
   return (
-    <div className="page-surface max-w-5xl mx-auto px-4 py-8">
-      {/* Header */}
-      <div className="mb-6 flex items-start justify-between">
-        <div className="flex-1">
-          <h1 className="text-2xl font-extrabold text-foreground mb-1">Pressão Arterial Pediátrica</h1>
-          <p className="text-sm text-muted-foreground">
-            Percentis de PA sistólica e diastólica ajustados por sexo, idade e estatura (AAP 2017 · Flynn et al.)
-          </p>
-        </div>
+    <div className="clinical-page growth-workspace">
+      <PageHeader
+        kind="calculator"
+        eyebrow="Avaliação cardiovascular pediátrica"
+        title="Pressão Arterial Pediátrica"
+        description="Cálculo exato de percentis P1–P99 de PAS e PAD ajustados por sexo, idade e estatura pela regressão quantílica AAP 2017 (Flynn/Rosner) e modelo NIH 2004 com escore Z."
+      >
         <button
+          className="growth-favorite"
+          aria-label="Favoritar Pressão Arterial"
+          aria-pressed={isFavorite('/pressao-arterial')}
           onClick={() => toggleFavorite('/pressao-arterial')}
-          className="p-2 hover:bg-secondary rounded-lg transition-colors flex-shrink-0"
         >
-          <Star className={`w-5 h-5 ${isFavorite('/pressao-arterial') ? 'fill-yellow-400 text-yellow-400' : 'text-muted-foreground'}`} />
+          <Star size={16} fill={isFavorite('/pressao-arterial') ? 'currentColor' : 'none'} />
+          Favoritos
         </button>
-      </div>
+      </PageHeader>
 
-      {/* Disclaimer */}
-      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 mb-6">
-        <AlertTriangle className="w-4 h-4 text-amber-500 flex-shrink-0 mt-0.5" />
-        <p className="text-xs text-amber-800 leading-relaxed">
-          Ferramenta de triagem exclusiva para profissionais de saúde. PA elevada deve ser confirmada em múltiplas aferições em dias diferentes. Faixa etária: <strong>1–17 anos</strong>.
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* ── Form ── */}
-        <div className="lg:col-span-1 space-y-4">
-          <div className="bg-white border border-border rounded-2xl p-5 shadow-sm">
-            <p className="text-sm font-semibold text-foreground mb-4">Dados do Paciente</p>
-            <form onSubmit={handleCalc} className="space-y-3">
-
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1">Data de Nascimento</label>
-                <input type="date" value={form.birthDate} onChange={e => set('birthDate', e.target.value)}
-                  max={today()}
-                  className="w-full border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1">Data da Aferição</label>
-                <input type="date" value={form.measureDate} onChange={e => set('measureDate', e.target.value)}
-                  max={today()}
-                  className="w-full border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1">Sexo</label>
-                <div className="flex gap-2">
-                  {[{ v: 'M', l: 'Masculino' }, { v: 'F', l: 'Feminino' }].map(({ v, l }) => (
-                    <button key={v} type="button" onClick={() => set('sex', v)}
-                      className={`flex-1 py-2 rounded-xl text-sm font-medium transition-all ${form.sex === v ? 'bg-primary text-white' : 'bg-secondary text-muted-foreground hover:bg-secondary/80'}`}>
-                      {l}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1">Altura (cm)</label>
-                <input type="number" placeholder="Ex: 120" value={form.height}
-                  onChange={e => set('height', e.target.value)} step="0.1" min="50" max="230"
-                  className="w-full border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1">PA Sistólica (mmHg)</label>
-                <input type="number" placeholder="Ex: 110" value={form.systolic}
-                  onChange={e => set('systolic', e.target.value)} step="1" min="50" max="250"
-                  className="w-full border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-muted-foreground block mb-1">PA Diastólica (mmHg)</label>
-                <input type="number" placeholder="Ex: 70" value={form.diastolic}
-                  onChange={e => set('diastolic', e.target.value)} step="1" min="20" max="200"
-                  className="w-full border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary" />
-              </div>
-
-              {error && <p className="text-xs text-destructive bg-red-50 rounded-xl px-3 py-2">{error}</p>}
-
-              <div className="flex gap-2 pt-1">
-                <button type="submit"
-                  className="flex-1 bg-primary text-white py-2.5 rounded-xl font-semibold flex items-center justify-center gap-2 hover:bg-primary/90 transition-colors text-sm shadow-sm shadow-primary/30">
-                  <Calculator className="w-4 h-4" /> Calcular
-                </button>
-                <button type="button" onClick={handleReset}
-                  className="px-4 py-2.5 rounded-xl border border-border text-muted-foreground hover:bg-secondary transition-colors">
-                  <RotateCcw className="w-4 h-4" />
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* Classification info */}
-          <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4">
-            <p className="text-xs font-semibold text-blue-700 mb-2 flex items-center gap-1.5">
-              <Info className="w-3.5 h-3.5" /> Classificação (AAP 2017)
-            </p>
-            <div className="space-y-1.5">
-              {[
-                { label: 'Normal', range: '< P90', color: 'bg-green-500' },
-                { label: 'Pressão Elevada', range: 'P90 – P94', color: 'bg-yellow-400' },
-                { label: 'HAS Estágio 1', range: 'P95 – P95+12', color: 'bg-orange-500' },
-                { label: 'HAS Estágio 2', range: '> P95+12 ou ≥140/90', color: 'bg-red-500' },
-              ].map(c => (
-                <div key={c.label} className="flex items-center gap-2">
-                  <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${c.color}`} />
-                  <span className="text-xs text-blue-800">{c.label}</span>
-                  <span className="text-xs text-blue-600 ml-auto">{c.range}</span>
-                </div>
-              ))}
+      <div className="growth-workbench">
+        {/* ── Painel de Entrada ────────────────────────────────────────── */}
+        <aside className="growth-entry clinical-card">
+          <div className="growth-panel-title">
+            <div>
+              <h2>Dados da aferição</h2>
+              <p className="text-xs text-muted-foreground mt-0.5">Faixa: {stdMeta.minAge} a {stdMeta.maxAge} anos</p>
             </div>
+            <HeartPulse size={22} className="text-[#20A6A6]" />
           </div>
-        </div>
 
-        {/* ── Results ── */}
-        <div className="lg:col-span-2 space-y-4">
-          <AnimatePresence>
-            {result && (
-              <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="space-y-4">
-                {/* Summary card */}
-                <div className={`rounded-2xl p-5 border-2 ${
-                  result.category.bg.includes('green') ? 'bg-green-50 border-green-200' :
-                  result.category.bg.includes('yellow') ? 'bg-yellow-50 border-yellow-200' :
-                  result.category.bg.includes('orange') ? 'bg-orange-50 border-orange-200' :
-                  'bg-red-50 border-red-200'}`}>
-                  <div className="flex items-center justify-between flex-wrap gap-3">
-                    <div>
-                      <p className="text-xs text-muted-foreground">PA aferida</p>
-                      <p className="text-3xl font-extrabold text-foreground">
-                        {result.sys}/{result.dias} <span className="text-base font-normal">mmHg</span>
-                      </p>
-                      <p className="text-xs text-muted-foreground mt-0.5">
-                        {Math.floor(result.ageYears)} a {Math.round((result.ageYears % 1) * 12)} m
-                        {' · '}{result.sex === 'M' ? 'Masculino' : 'Feminino'}
-                        {' · '}Estatura P{Math.round(result.heightP)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <span className={`text-sm font-bold px-3 py-1 rounded-full ${result.category.bg}`}>
-                        {result.category.label}
-                      </span>
-                    </div>
-                  </div>
+          <form onSubmit={handleCalc} noValidate className="space-y-4">
+            <label className="field-label">
+              Diretriz de referência
+              <select
+                value={standardId}
+                onChange={e => {
+                  setStandardId(e.target.value);
+                  setResult(null);
+                  setError('');
+                }}
+              >
+                {BP_STANDARDS.map(s => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            </label>
+
+            {/* Idade ou Data de Nascimento */}
+            <div className="bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/90 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#164B73]">Idade do Paciente</span>
+                <div className="inline-flex p-0.5 bg-slate-200/80 rounded-lg text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAgeMode('age');
+                      if (form.birthDate) {
+                        const a = getAgeFromBirthDate(form.birthDate, form.measureDate);
+                        if (a) {
+                          setAgeYears(String(a.years));
+                          setAgeMonths(String(a.months));
+                        }
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md transition-all ${ageMode === 'age' ? 'bg-white text-[#164B73] shadow-xs font-bold' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    Por Idade
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAgeMode('birthDate');
+                      if ((ageYears || ageMonths) && !form.birthDate) {
+                        set('birthDate', getBirthDateFromAge(ageYears, ageMonths, form.measureDate));
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md transition-all ${ageMode === 'birthDate' ? 'bg-white text-[#164B73] shadow-xs font-bold' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    Por Data de Nasc.
+                  </button>
                 </div>
-
-                {/* Height + BP cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="bg-white border border-border rounded-xl p-4 shadow-sm flex items-start gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-indigo-50 flex items-center justify-center flex-shrink-0">
-                      <Ruler className="w-5 h-5 text-indigo-500" />
-                    </div>
-                    <div>
-                      <p className="text-xs text-muted-foreground font-medium">Estatura para Idade</p>
-                      <p className="text-lg font-bold">P{result.heightR.percentile}</p>
-                      <p className="text-xs text-muted-foreground">Z: {result.heightR.z > 0 ? '+' : ''}{result.heightR.z}</p>
-                    </div>
-                  </div>
-                  <PercBar
-                    label="PA Sistólica"
-                    percentile={result.sysR.percentile}
-                    refValues={result.sysR.ref}
-                  />
-                  <PercBar
-                    label="PA Diastólica"
-                    percentile={result.diasR.percentile}
-                    refValues={result.diasR.ref}
-                  />
-                </div>
-
-                {/* Charts */}
-                <BPChart
-                  type="sys"
-                  sex={result.sex}
-                  heightP={result.heightP}
-                  ageYears={result.ageInt}
-                  value={result.sys}
-                  title="Gráfico de PAS por Idade"
-                />
-                <BPChart
-                  type="dias"
-                  sex={result.sex}
-                  heightP={result.heightP}
-                  ageYears={result.ageInt}
-                  value={result.dias}
-                  title="Gráfico de PAD por Idade"
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {!result && (
-            <div className="flex flex-col items-center justify-center h-64 text-center">
-              <div className="w-16 h-16 rounded-2xl bg-red-50 flex items-center justify-center mb-4">
-                <Activity className="w-8 h-8 text-red-400" />
               </div>
-              <p className="text-sm font-medium text-foreground">Preencha os dados e clique em Calcular</p>
-              <p className="text-xs text-muted-foreground mt-1">Os gráficos de PA aparecerão aqui</p>
+
+              {ageMode === 'age' ? (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500 block mb-1">Anos</label>
+                    <input
+                      type="number"
+                      min={stdMeta.minAge}
+                      max={stdMeta.maxAge}
+                      placeholder="Ex.: 10"
+                      value={ageYears}
+                      onChange={e => { setAgeYears(e.target.value); setError(''); }}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500 block mb-1">Meses (0–11)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="11"
+                      placeholder="Ex.: 0"
+                      value={ageMonths}
+                      onChange={e => { setAgeMonths(e.target.value); setError(''); }}
+                      className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-2 text-sm text-slate-800 focus:outline-none focus:border-[#20A6A6]"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <label className="field-label">
+                    Data de nascimento
+                    <input
+                      type="date"
+                      value={form.birthDate}
+                      max={localDate()}
+                      onChange={e => set('birthDate', e.target.value)}
+                    />
+                  </label>
+                  <label className="field-label">
+                    Data da aferição
+                    <input
+                      type="date"
+                      value={form.measureDate}
+                      max={localDate()}
+                      onChange={e => set('measureDate', e.target.value)}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Sexo */}
+            <label className="field-label">
+              Sexo biológico
+              <select value={form.sex} onChange={e => { set('sex', e.target.value); setResult(null); }}>
+                <option value="M">Masculino</option>
+                <option value="F">Feminino</option>
+              </select>
+            </label>
+
+            {/* Estatura em cm ou Percentil direto */}
+            <div className="bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/90 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#164B73]">Estatura</span>
+                <div className="inline-flex p-0.5 bg-slate-200/80 rounded-lg text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setHeightMode('cm')}
+                    className={`px-2.5 py-1 rounded-md transition-all ${heightMode === 'cm' ? 'bg-white text-[#164B73] shadow-xs font-bold' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    Em cm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHeightMode('percentile')}
+                    className={`px-2.5 py-1 rounded-md transition-all ${heightMode === 'percentile' ? 'bg-white text-[#164B73] shadow-xs font-bold' : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    Percentil (%)
+                  </button>
+                </div>
+              </div>
+
+              {heightMode === 'cm' ? (
+                <label className="field-label">
+                  Estatura (cm)
+                  <input
+                    inputMode="decimal"
+                    placeholder="Ex.: 138,5"
+                    value={form.height}
+                    onChange={e => set('height', e.target.value)}
+                  />
+                </label>
+              ) : (
+                <label className="field-label">
+                  Percentil de estatura (0,1 a 99,9)
+                  <input
+                    inputMode="decimal"
+                    placeholder="Ex.: 50"
+                    value={form.heightPercentile}
+                    onChange={e => set('heightPercentile', e.target.value)}
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* PAS e PAD */}
+            <div className="growth-form-pair">
+              <label className="field-label">
+                PAS · Sistólica (mmHg)
+                <input
+                  inputMode="decimal"
+                  placeholder="Ex.: 110"
+                  value={form.systolic}
+                  onChange={e => set('systolic', e.target.value)}
+                />
+              </label>
+              <label className="field-label">
+                PAD · Diastólica (mmHg)
+                <input
+                  inputMode="decimal"
+                  placeholder="Ex.: 68"
+                  value={form.diastolic}
+                  onChange={e => set('diastolic', e.target.value)}
+                />
+              </label>
+            </div>
+
+            {error && (
+              <p role="alert" className="text-sm font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg p-3">
+                {error}
+              </p>
+            )}
+
+            <button className="growth-primary" type="submit">
+              <Calculator size={17} />
+              Calcular PA e plotar curvas
+            </button>
+
+            <button className="growth-reset" type="button" onClick={handleReset}>
+              <RotateCcw size={15} />
+              Limpar campos
+            </button>
+          </form>
+
+          <div className="growth-help">
+            <strong>Ferramentas relacionadas</strong>
+            <Link to="/imc">IMC e curvas de crescimento →</Link>
+            <Link to="/sinais-vitais">Sinais vitais pediátricos →</Link>
+          </div>
+        </aside>
+
+        {/* ── Painel de Resultados e Gráficos ──────────────────────────── */}
+        <section className="growth-chart-panel clinical-card space-y-5">
+          {result ? (
+            <>
+              {/* Classificação Clínica AAP 2017 / SBP */}
+              <div className="p-4 rounded-2xl border bg-white shadow-2xs space-y-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div className="flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-[#164B73]" />
+                    <span className="text-xs font-bold text-[#164B73] uppercase tracking-wide">
+                      Classificação · {result.standardMeta.shortLabel} ({fmt(result.ageYears, 1)} anos · {result.sex === 'M' ? 'Masculino' : 'Feminino'})
+                    </span>
+                  </div>
+                  <span className={`text-xs font-bold px-3 py-1 rounded-full border ${result.category.badge}`}>
+                    {result.category.label}
+                  </span>
+                </div>
+                <p className="text-xs font-semibold text-slate-700">{result.category.summary}</p>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  <strong className="text-slate-800">Conduta recomendada: </strong>
+                  {result.category.conduta}
+                </p>
+              </div>
+
+              {/* Cards PAS e PAD */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <BPScoreCard
+                  title="Pressão Sistólica (PAS)"
+                  value={result.systolic}
+                  res={result.sysRes}
+                  showZ={result.standardMeta.hasZScore}
+                />
+                <BPScoreCard
+                  title="Pressão Diastólica (PAD)"
+                  value={result.diastolic}
+                  res={result.diasRes}
+                  showZ={result.standardMeta.hasZScore}
+                />
+              </div>
+
+              {/* Resumo de Estatura + PAM + Pressão de Pulso */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <span className="text-[11px] text-slate-500 block">Estatura usada</span>
+                  <strong className="text-sm text-slate-900">{fmt(result.heightCm, 1)} cm</strong>
+                </div>
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <span className="text-[11px] text-slate-500 block">Estatura ({result.standardMeta.heightRef.toUpperCase()})</span>
+                  <strong className="text-sm text-[#164B73]">P{fmt(result.heightPercentile, 1)} ({fmtZ(result.heightZ)})</strong>
+                </div>
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <span className="text-[11px] text-slate-500 block">PAM (Pressão Média)</span>
+                  <strong className="text-sm text-slate-900">{fmt(result.map, 1)} mmHg</strong>
+                </div>
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <span className="text-[11px] text-slate-500 block">Pressão de Pulso</span>
+                  <strong className="text-sm text-slate-900">{fmt(result.pulsePressure, 0)} mmHg</strong>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-4 flex items-start gap-3">
+              <Info className="w-4 h-4 text-[#164B73] shrink-0 mt-0.5" />
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Preencha a idade, estatura (em cm ou percentil) e os valores de <strong>PAS</strong> e <strong>PAD</strong> ao lado para calcular os percentis exatos (P1–P99), os limiares P50/P90/P95/Estágio 2 e visualizar o ponto do paciente nas curvas abaixo.
+              </p>
             </div>
           )}
-          {/* Referências */}
-          <div className="mt-4 text-xs text-gray-400 space-y-1 px-1">
-            <p className="font-semibold text-gray-500">Referências</p>
-            <p>Flynn JT, et al. Clinical Practice Guideline for Screening and Management of High Blood Pressure in Children and Adolescents. <em>Pediatrics</em> 2017;140(3):e20171904.</p>
-            <p>National High Blood Pressure Education Program Working Group on High Blood Pressure in Children and Adolescents. <em>Pediatrics</em> 2004;114(2 Suppl):555-76.</p>
-            <p>Lurbe E, et al. 2016 European Society of Hypertension guidelines for the management of high blood pressure in children and adolescents. <em>J Hypertens</em> 2016;34(10):1887-920.</p>
+
+          {/* Curvas Interativas de PAS e PAD */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+            <BPChart
+              standardId={standardId}
+              kind="sys"
+              sex={result?.sex || form.sex}
+              heightPercentile={chartHeightP}
+              patientAge={result?.ageYears ?? null}
+              patientValue={result?.systolic ?? null}
+              title="Pressão Sistólica (PAS) por idade"
+            />
+            <BPChart
+              standardId={standardId}
+              kind="dias"
+              sex={result?.sex || form.sex}
+              heightPercentile={chartHeightP}
+              patientAge={result?.ageYears ?? null}
+              patientValue={result?.diastolic ?? null}
+              title="Pressão Diastólica (PAD) por idade"
+            />
+          </div>
+        </section>
+      </div>
+
+      {/* ── Tabela de Referência Rápida AAP 2017 / SBP ─────────────────── */}
+      <section className="clinical-card mt-6 bg-slate-50/70">
+        <h3 className="text-sm font-bold text-primary mb-3 flex items-center gap-2">
+          <Ruler className="w-4 h-4 text-primary" />
+          Critérios de Classificação da Pressão Arterial Pediátrica (AAP 2017 / SBP)
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+            <p className="font-bold text-foreground">Crianças de 1 a &lt; 13 anos</p>
+            <div className="space-y-1 text-muted-foreground">
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-2"><span>Normal</span><strong className="text-emerald-700 text-right">&lt; P90 (e &lt; 120/80)</strong></div>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-2"><span>PA Elevada</span><strong className="text-amber-700 text-right">≥ P90 a &lt; P95 ou 120/80 a &lt; P95</strong></div>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-2"><span>HAS Estágio 1</span><strong className="text-orange-700 text-right">≥ P95 a &lt; P95+12 ou 130–139/80–89</strong></div>
+              <div className="flex justify-between py-1 gap-2"><span>HAS Estágio 2</span><strong className="text-rose-700 text-right">≥ P95 + 12 mmHg ou ≥ 140/90</strong></div>
+            </div>
+          </div>
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+            <p className="font-bold text-foreground">Adolescentes ≥ 13 anos</p>
+            <div className="space-y-1 text-muted-foreground">
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-2"><span>Normal</span><strong className="text-emerald-700 text-right">&lt; 120 / &lt; 80 mmHg</strong></div>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-2"><span>PA Elevada</span><strong className="text-amber-700 text-right">120–129 / &lt; 80 mmHg</strong></div>
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-2"><span>HAS Estágio 1</span><strong className="text-orange-700 text-right">130–139 ou 80–89 mmHg</strong></div>
+              <div className="flex justify-between py-1 gap-2"><span>HAS Estágio 2</span><strong className="text-rose-700 text-right">≥ 140 ou ≥ 90 mmHg</strong></div>
+            </div>
           </div>
         </div>
-      </div>
+      </section>
+
+      <footer className="growth-sources">
+        <strong>Referência ativa e metodologia</strong>
+        <p>{stdMeta.source}</p>
+        <p>
+          Na diretriz AAP 2017, o modelo matemático utiliza regressão quantílica (percentis P1 a P99) e não define escore Z de PA; quando necessário o escore Z, utilize a referência NIH Fourth Report 2004. Valores elevados devem ser confirmados por método auscultatório com manguito de largura equivalente a 40% da circunferência braquial.
+        </p>
+      </footer>
     </div>
   );
 }

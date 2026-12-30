@@ -63,16 +63,6 @@ export const CALCULATORS = [
   })),
 ];
 
-// Proven classification defect; retain original implementation for audit only.
-const bloodPressure = CALCULATORS.find(tool => tool.id === 'pressao-arterial');
-if (bloodPressure) {
-  Object.assign(bloodPressure, {
-    status: 'blocked',
-    blockedReason:
-      'A classificação anterior podia reduzir valores de hipertensão à categoria “pressão elevada” e confundia 12 mmHg acima do P95 com pontos percentuais. Cálculo suspenso até corrigir a classificação e conferir as tabelas por idade, sexo e estatura.',
-  });
-}
-
 export const normalizeSearch = text =>
   text
     .normalize('NFD')

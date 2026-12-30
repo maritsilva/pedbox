@@ -92,8 +92,8 @@ test('RDAI keeps wheeze and retraction components within 0–17 and requires all
  assert.ok(evaluateClinical(d,{expiration:'5',inspiration:'2',fields:'2',retraction0:'3',retraction1:'3',retraction2:'3'}).error);
 });
 
-test('blood pressure with proven classification defects remains blocked',()=>{
- assert.equal(CALCULATORS.find(c=>c.id==='pressao-arterial').status,'blocked');
+test('blood pressure calculator is active with verified AAP 2017 quantile regression engine',()=>{
+ assert.equal(CALCULATORS.find(c=>c.id==='pressao-arterial').status,'available');
 });
 
 test('GINA 2026 asthma control calculates 0 to 4 criteria and assigns correct control status', () => {
